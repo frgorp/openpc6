@@ -86,7 +86,7 @@ void get_table_class_info(uint8_t tc, PvmTableChannelType& type, int& precision)
         case PvmTableClass::AutoTuneTargetAFR:
             type = PvmTableChannelType::U8; precision = 1; return;
         default:
-            type = PvmTableChannelType::S8; precision = 0; return;
+            type = PvmTableChannelType::None; precision = 0; return;
     }
 }
 
@@ -545,9 +545,9 @@ bool parse_djm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::strin
         int16_t tbl_cnt = rd_i16(&bytes[8]);
         int16_t col_cnt = rd_i16(&bytes[10]);
         int16_t notes_sz = rd_i16(&bytes[12]);
-        int16_t mode = rd_i16(&bytes[14]); // 0=Basic, 1=Advanced (per-cylinder)
-        uint8_t fuel_cyls = bytes[17];
-        if (fuel_cyls > 0 && fuel_cyls <= 8) dev.system_info.num_cylinders = fuel_cyls;
+        uint8_t max_cyls = 0;
+        for (int i = 0; i < 8; ++i) max_cyls = std::max(max_cyls, bytes[16 + i]);
+        if (max_cyls > 0 && max_cyls <= 8) dev.system_info.num_cylinders = max_cyls;
         dev.map_type = map_type;
 
         if (tbl_cnt <= 0 || tbl_cnt > 32 || col_cnt <= 0 || col_cnt >= 192 || notes_sz < 0) {
@@ -583,13 +583,19 @@ bool parse_djm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::strin
         }
         dev.axes.push_back(std::move(tps_ax));
 
+        std::vector<uint8_t> parsed_types;
+        std::vector<uint8_t> parsed_indices;
         for (int ti = 0; ti < tbl_cnt; ++ti) {
             if (pos + 20u > bytes.size()) { err = "Truncated DJM table header"; return false; }
-            uint8_t ttype = bytes[pos + 0]; // 1=Fuel, 2=Ignition, 3=BMW
+            uint8_t ttype = bytes[pos + 0]; // 1=Fuel, 2=Ignition (0/3 unsupported in OEM DJMImporter)
             uint8_t tidx = bytes[pos + 1];
             int16_t num_rpm = rd_i16(&bytes[pos + 2]);
             pos += 20; // 4B header + 16B reserved
 
+            if (ttype != 1 && ttype != 2) {
+                err = "Unsupported DJM table type (" + std::to_string(ttype) + ")";
+                return false;
+            }
             if (num_rpm <= 0 || num_rpm >= 192) { err = "Invalid DJM RPM row count"; return false; }
             size_t need = static_cast<size_t>(num_rpm) * 4u +
                           static_cast<size_t>(col_cnt) * static_cast<size_t>(num_rpm) * 4u;
@@ -632,11 +638,7 @@ bool parse_djm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::strin
                 tbl.table_class = static_cast<uint8_t>(PvmTableClass::FuelAdjustment);
                 tbl.channel = static_cast<uint8_t>(PvmTableChannel::FuelAdjustment0);
             }
-            if (mode == 1 && tidx < 4) {
-                tbl.device_channels_mask = static_cast<uint8_t>(1u << tidx);
-            } else {
-                tbl.device_channels_mask = 0x0F;
-            }
+            tbl.device_channels_mask = 0x0F;
 
             // DJM v202 stores column-major: outer x (TPS), inner y (RPM)
             for (int c = 0; c < col_cnt; ++c) {
@@ -646,7 +648,26 @@ bool parse_djm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::strin
                     tbl.values[static_cast<size_t>(r) * tbl.nx + static_cast<size_t>(c)] = static_cast<float>(v);
                 }
             }
+            parsed_types.push_back(ttype);
+            parsed_indices.push_back(tidx);
             dev.tables.push_back(std::move(tbl));
+        }
+
+        // Match OEM DJMImporter::GetTableCylinders:
+        // single table of a given type applies to all cylinders; multiple tables of a type map to (1 << index).
+        uint8_t all_cyl_mask = (dev.system_info.num_cylinders > 0 && dev.system_info.num_cylinders <= 4)
+                                   ? static_cast<uint8_t>((1u << dev.system_info.num_cylinders) - 1u)
+                                   : 0x0Fu;
+        for (size_t i = 0; i < dev.tables.size(); ++i) {
+            int same_type_count = 0;
+            for (uint8_t tt : parsed_types) {
+                if (tt == parsed_types[i]) ++same_type_count;
+            }
+            if (same_type_count == 1) {
+                dev.tables[i].device_channels_mask = all_cyl_mask;
+            } else if (parsed_indices[i] < 4) {
+                dev.tables[i].device_channels_mask = static_cast<uint8_t>(1u << parsed_indices[i]);
+            }
         }
     } else {
         // Legacy PC3 .djm v201 (52-byte header)
@@ -1057,6 +1078,20 @@ bool build_fram_map_blobs(const PvmDeviceMap& dev_in, uint32_t table_list_addr,
     for (const auto& t : dev.tables) {
         auto tb = t.serialize(dev.ds_threshold, dev.ds_slope);
         out.table_data.insert(out.table_data.end(), tb.begin(), tb.end());
+    }
+
+    if (dev.type == PvmDeviceType::DFC) {
+        // DFC uses 10 x 128B slots (position 0 at 0x480, positions 1..9 at (pos-1)*128)
+        out.notes_data.assign(1280u, 0);
+        for (const auto& note : dev.notes) {
+            size_t dst_off = 0;
+            if (note.position == 0) dst_off = 0x480u;
+            else if (note.position >= 1 && note.position <= 9) dst_off = static_cast<size_t>(note.position - 1) * 128u;
+            else continue;
+            size_t n = std::min<size_t>(note.text.size(), 128u);
+            if (n > 0) std::memcpy(out.notes_data.data() + dst_off, note.text.data(), n);
+        }
+        return true;
     }
 
     int max_pos = 1;

@@ -298,17 +298,21 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
         std::vector<uint8_t> ro;
         std::string tmp_err;
         if (read_memory(out.default_addrs.ro_flash_addr_table_addr, 20, ro, tmp_err)) {
-            uint32_t sys_addr = rd_u32(ro.data() + 4);
-            uint32_t ex_addr = rd_u32(ro.data() + 16);
+            uint32_t ro_sz = rd_u32(ro.data());
+            if (ro_sz == 0 || ro_sz > 20) ro_sz = 20;
+            uint32_t sys_addr = (ro_sz >= 8)  ? rd_u32(ro.data() + 4)  : 0;
+            uint32_t ex_addr  = (ro_sz >= 20) ? rd_u32(ro.data() + 16) : 0;
             if (is_valid_flash_addr(sys_addr)) {
                 std::vector<uint8_t> sb;
                 if (read_memory(sys_addr, 23, sb, tmp_err)) {
-                    out.sys_info.num_channels = sb[4];
-                    out.sys_info.num_cylinders = sb[5];
-                    out.sys_info.num_gears = sb[6];
+                    uint32_t ssz = rd_u32(sb.data());
+                    if (ssz == 0 || ssz > 23) ssz = 23;
+                    if (ssz >= 5) out.sys_info.num_channels = sb[4];
+                    if (ssz >= 6) out.sys_info.num_cylinders = sb[5];
+                    if (ssz >= 7) out.sys_info.num_gears = sb[6];
                     for (int i = 0; i < 4; ++i) {
-                        out.sys_info.associated_cylinders[i] = sb[7 + i];
-                        out.sys_info.channel_types[i] = sb[11 + i];
+                        if (ssz >= static_cast<uint32_t>(8 + i))  out.sys_info.associated_cylinders[i] = sb[7 + i];
+                        if (ssz >= static_cast<uint32_t>(12 + i)) out.sys_info.channel_types[i] = sb[11 + i];
                     }
                 }
             }
@@ -316,19 +320,18 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
                 std::vector<uint8_t> eb;
                 if (read_memory(ex_addr, 38, eb, tmp_err)) {
                     uint32_t sz = rd_u32(eb.data());
-                    if (sz >= 20 && sz <= 64) {
+                    if (sz == 0 || sz > 38) sz = 38;
+                    if (sz >= 20) {
                         out.ex_cfg.present = true;
-                        out.ex_cfg.min_tps = rd_u32(eb.data() + 4) / 10.0f;
-                        out.ex_cfg.max_tps = rd_u32(eb.data() + 8) / 10.0f;
+                        out.ex_cfg.min_tps = std::round((rd_u32(eb.data() + 4) / 10.0f) * 10.0f) / 10.0f;
+                        out.ex_cfg.max_tps = std::round((rd_u32(eb.data() + 8) / 10.0f) * 10.0f) / 10.0f;
                         out.ex_cfg.min_rpm = rd_u32(eb.data() + 12);
                         out.ex_cfg.max_rpm = rd_u32(eb.data() + 16);
-                        if (sz >= 22) out.ex_cfg.flags = rd_u16(eb.data() + 20);
-                        if (sz >= 38) {
-                            out.ex_cfg.max_fuel_change = rd_i32(eb.data() + 22);
-                            out.ex_cfg.min_fuel_change = rd_i32(eb.data() + 26);
-                            out.ex_cfg.max_ign_change = rd_i32(eb.data() + 30);
-                            out.ex_cfg.min_ign_change = rd_i32(eb.data() + 34);
-                        }
+                        out.ex_cfg.flags = (sz >= 22) ? rd_u16(eb.data() + 20) : 0;
+                        out.ex_cfg.max_fuel_change = (sz >= 26) ? rd_i32(eb.data() + 22) : 0;
+                        out.ex_cfg.min_fuel_change = (sz >= 30) ? rd_i32(eb.data() + 26) : 0;
+                        out.ex_cfg.max_ign_change  = (sz >= 34) ? rd_i32(eb.data() + 30) : 0;
+                        out.ex_cfg.min_ign_change  = (sz >= 38) ? rd_i32(eb.data() + 34) : 0;
                     }
                 }
             }
@@ -344,14 +347,16 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
             if (is_valid_flash_addr(dev_addr)) {
                 std::vector<uint8_t> db;
                 if (read_memory(dev_addr, 24, db, tmp_err)) {
-                    out.dev_cfg.rpm_source = db[4];
-                    out.dev_cfg.default_map_position = db[5];
-                    out.dev_cfg.dual_slope_threshold = db[6] ? db[6] : 60;
-                    out.dev_cfg.dual_slope_step_size = db[7] ? db[7] : 2;
-                    out.dev_cfg.max_fuel_enrichment = rd_i32(db.data() + 8) / 100.0f;
-                    out.dev_cfg.max_fuel_enleanment = rd_i32(db.data() + 12) / -100.0f;
-                    out.dev_cfg.max_ign_advance = rd_i32(db.data() + 16) / 100.0f;
-                    out.dev_cfg.max_ign_retard = rd_i32(db.data() + 20) / -100.0f;
+                    uint32_t dsz = rd_u32(db.data());
+                    if (dsz == 0 || dsz > 24) dsz = 24;
+                    if (dsz >= 5)  out.dev_cfg.rpm_source = db[4];
+                    if (dsz >= 6)  out.dev_cfg.default_map_position = db[5];
+                    if (dsz >= 7)  out.dev_cfg.dual_slope_threshold = db[6] ? db[6] : 60;
+                    if (dsz >= 8)  out.dev_cfg.dual_slope_step_size = db[7] ? db[7] : 2;
+                    if (dsz >= 12) out.dev_cfg.max_fuel_enrichment = rd_i32(db.data() + 8) / 100.0f;
+                    if (dsz >= 16) out.dev_cfg.max_fuel_enleanment = rd_i32(db.data() + 12) / -100.0f;
+                    if (dsz >= 20) out.dev_cfg.max_ign_advance = rd_i32(db.data() + 16) / 100.0f;
+                    if (dsz >= 24) out.dev_cfg.max_ign_retard = rd_i32(db.data() + 20) / -100.0f;
                 }
             }
         }
@@ -453,22 +458,28 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
                         if (read_memory(out.feature_addrs.launch_control, 33, lc, tmp_err)) {
                             out.launch_ctrl.present = true;
                             out.launch_ctrl.address = out.feature_addrs.launch_control;
-                            out.launch_ctrl.size = rd_u32(lc.data());
-                            out.launch_ctrl.rpm = rd_u16(lc.data() + 4);
-                            for (int i = 0; i < 4; ++i) {
-                                out.launch_ctrl.ch_enabled[i] = (lc[6 + i] & 1) != 0;
-                                out.launch_ctrl.ch_rpm_offset[i] = rd_u16(lc.data() + 10 + i * 2);
-                            }
-                            out.launch_ctrl.enable_map_pos = lc[18];
-                            out.launch_ctrl.arm_mode = lc[19];
-                            out.launch_ctrl.can_mode = lc[20];
-                            out.launch_ctrl.activate_timer_s = rd_i32(lc.data() + 21) / 1000.0f;
-                            out.launch_ctrl.arm_switch.input_channel = lc[25];
-                            out.launch_ctrl.arm_switch.trigger_state = lc[26];
-                            out.launch_ctrl.arm_switch.filter_time = rd_u16(lc.data() + 27);
-                            out.launch_ctrl.activate_switch.input_channel = lc[29];
-                            out.launch_ctrl.activate_switch.trigger_state = lc[30];
-                            out.launch_ctrl.activate_switch.filter_time = rd_u16(lc.data() + 31);
+                    uint32_t lcsz = rd_u32(lc.data());
+                    if (lcsz == 0 || lcsz > 33) lcsz = 33;
+                    out.launch_ctrl.size = lcsz;
+                    if (lcsz >= 6) out.launch_ctrl.rpm = rd_u16(lc.data() + 4);
+                    for (int i = 0; i < 4; ++i) {
+                        if (lcsz >= static_cast<uint32_t>(7 + i))      out.launch_ctrl.ch_enabled[i] = (lc[6 + i] & 1) != 0;
+                        if (lcsz >= static_cast<uint32_t>(12 + i * 2)) out.launch_ctrl.ch_rpm_offset[i] = rd_u16(lc.data() + 10 + i * 2);
+                    }
+                    if (lcsz >= 19) out.launch_ctrl.enable_map_pos = lc[18];
+                    if (lcsz >= 20) out.launch_ctrl.arm_mode = lc[19];
+                    if (lcsz >= 21) out.launch_ctrl.can_mode = lc[20];
+                    if (lcsz >= 25) out.launch_ctrl.activate_timer_s = rd_i32(lc.data() + 21) / 1000.0f;
+                    if (lcsz >= 29) {
+                        out.launch_ctrl.arm_switch.input_channel = lc[25];
+                        out.launch_ctrl.arm_switch.trigger_state = lc[26];
+                        out.launch_ctrl.arm_switch.filter_time = rd_u16(lc.data() + 27);
+                    }
+                    if (lcsz >= 33) {
+                        out.launch_ctrl.activate_switch.input_channel = lc[29];
+                        out.launch_ctrl.activate_switch.trigger_state = lc[30];
+                        out.launch_ctrl.activate_switch.filter_time = rd_u16(lc.data() + 31);
+                    }
                         }
                     }
                 }
@@ -587,24 +598,26 @@ bool Pc6Client::read_map(const DeviceSummary& summary, PvmFile& out, std::string
         size_t p = 0;
         double scale = pow10i(prec);
         for (size_t idx = 0; idx < total_cells; ++idx) {
+            double raw_v = 0.0;
             switch (ct) {
                 case PvmTableChannelType::U8:
-                    tbl.values[idx] = static_cast<float>(cell_bytes[p++] / scale); break;
+                    raw_v = cell_bytes[p++] / scale; break;
                 case PvmTableChannelType::S8:
-                    tbl.values[idx] = static_cast<float>(static_cast<int8_t>(cell_bytes[p++]) / scale); break;
+                    raw_v = static_cast<int8_t>(cell_bytes[p++]) / scale; break;
                 case PvmTableChannelType::DS8:
-                    tbl.values[idx] = decode_ds8(cell_bytes[p++], prec, dev.ds_threshold, dev.ds_slope); break;
+                    tbl.values[idx] = decode_ds8(cell_bytes[p++], prec, dev.ds_threshold, dev.ds_slope); continue;
                 case PvmTableChannelType::U16:
-                    tbl.values[idx] = static_cast<float>(rd_u16(&cell_bytes[p]) / scale); p += 2; break;
+                    raw_v = rd_u16(&cell_bytes[p]) / scale; p += 2; break;
                 case PvmTableChannelType::S16:
-                    tbl.values[idx] = static_cast<float>(rd_i16(&cell_bytes[p]) / scale); p += 2; break;
+                    raw_v = rd_i16(&cell_bytes[p]) / scale; p += 2; break;
                 case PvmTableChannelType::U32:
-                    tbl.values[idx] = static_cast<float>(rd_u32(&cell_bytes[p]) / scale); p += 4; break;
+                    raw_v = rd_u32(&cell_bytes[p]) / scale; p += 4; break;
                 case PvmTableChannelType::S32:
-                    tbl.values[idx] = static_cast<float>(rd_i32(&cell_bytes[p]) / scale); p += 4; break;
+                    raw_v = rd_i32(&cell_bytes[p]) / scale; p += 4; break;
                 default:
-                    tbl.values[idx] = 0.0f; break;
+                    raw_v = 0.0; break;
             }
+            tbl.values[idx] = static_cast<float>(std::round(raw_v * scale) / scale);
         }
         dev.tables.push_back(std::move(tbl));
     }
@@ -755,7 +768,7 @@ bool Pc6Client::read_live_telemetry(LiveTelemetry& out, std::string& err) {
 }
 
 static void trim_config_blob(std::vector<uint8_t>& b, uint32_t cfg_size) {
-    if (cfg_size > 0 && cfg_size < b.size()) {
+    if (cfg_size >= 4 && cfg_size < b.size()) {
         wr_u32(&b[0], cfg_size);
         b.resize(cfg_size);
     }

@@ -84,12 +84,17 @@ struct FramAddressTable {
 };
 
 // FeatureAddressTable::Flags bitmask (verified from DJ.Devices.PC5.Configs.FeatureFlags)
-inline constexpr uint32_t kFeatureMapSwitch     = (1u << 1); // 0x02
-inline constexpr uint32_t kFeatureQuickShift    = (1u << 2); // 0x04
-inline constexpr uint32_t kFeatureRevLimiter    = (1u << 3); // 0x08
-inline constexpr uint32_t kFeatureAccelPump     = (1u << 4); // 0x10
-inline constexpr uint32_t kFeatureAutoTune      = (1u << 5); // 0x20
-inline constexpr uint32_t kFeatureLaunchControl = (1u << 8); // 0x100
+inline constexpr uint32_t kFeatureMapSwitch      = (1u << 0);  // 0x001
+inline constexpr uint32_t kFeatureRevLimiter     = (1u << 1);  // 0x002
+inline constexpr uint32_t kFeatureQuickShift     = (1u << 2);  // 0x004
+inline constexpr uint32_t kFeatureRevXtend       = (1u << 3);  // 0x008
+inline constexpr uint32_t kFeatureAccelPump      = (1u << 4);  // 0x010
+inline constexpr uint32_t kFeatureStartFuel      = (1u << 5);  // 0x020
+inline constexpr uint32_t kFeatureAutoTune       = (1u << 6);  // 0x040
+inline constexpr uint32_t kFeatureO2ColdOverride = (1u << 7);  // 0x080
+inline constexpr uint32_t kFeatureLaunchControl  = (1u << 8);  // 0x100
+inline constexpr uint32_t kFeatureSpeedLimiter   = (1u << 9);  // 0x200
+inline constexpr uint32_t kFeatureDirectPressure = (1u << 10); // 0x400
 
 struct FeatureAddressTable {
     uint32_t address = 0; // FRAM address of this table (flags live at address + 4)
