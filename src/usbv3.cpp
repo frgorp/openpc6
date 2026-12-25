@@ -64,6 +64,7 @@ bool UsbV3Session::is_simulator() const { return transport_ && transport_->is_si
 
 std::vector<std::array<uint8_t, 64>> UsbV3Session::encode_message(const UsbV3Message& msg) {
     std::vector<std::array<uint8_t, 64>> reports;
+    if (msg.data.size() > 4092) return reports;
     uint16_t wire_len = static_cast<uint16_t>(4 + msg.data.size());
 
     std::array<uint8_t, 64> first{};
@@ -118,6 +119,10 @@ bool UsbV3Session::exchange(uint16_t command, const std::vector<uint8_t>& req_da
         err = "Device not connected";
         return false;
     }
+    if (req_data.size() > 4092) {
+        err = "UsbV3 payload exceeds max 4092 bytes";
+        return false;
+    }
     int attempts = std::max(1, retries);
     for (int a = 0; a < attempts; ++a) {
         UsbV3Message req;
@@ -162,8 +167,11 @@ bool UsbV3Session::exchange_once(const UsbV3Message& req, UsbV3Message& resp,
         int r = transport_->read_report(rpt, rem_ms, err);
         if (r < 0) return false;
         if (r == 0) {
-            err = "USB V3 response timeout";
-            return false;
+            if (std::chrono::steady_clock::now() >= deadline) {
+                err = "USB V3 response timeout";
+                return false;
+            }
+            continue;
         }
 
         int32_t r_route = static_cast<int32_t>(read_le32(&rpt[0]));

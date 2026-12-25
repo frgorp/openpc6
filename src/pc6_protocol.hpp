@@ -83,7 +83,16 @@ struct FramAddressTable {
     uint32_t global_trim_config = 0;
 };
 
+// FeatureAddressTable::Flags bitmask (verified from DJ.Devices.PC5.Configs.FeatureFlags)
+inline constexpr uint32_t kFeatureMapSwitch     = (1u << 1); // 0x02
+inline constexpr uint32_t kFeatureQuickShift    = (1u << 2); // 0x04
+inline constexpr uint32_t kFeatureRevLimiter    = (1u << 3); // 0x08
+inline constexpr uint32_t kFeatureAccelPump     = (1u << 4); // 0x10
+inline constexpr uint32_t kFeatureAutoTune      = (1u << 5); // 0x20
+inline constexpr uint32_t kFeatureLaunchControl = (1u << 8); // 0x100
+
 struct FeatureAddressTable {
+    uint32_t address = 0; // FRAM address of this table (flags live at address + 4)
     uint32_t size = 44;
     uint32_t flags = 0;
     uint32_t map_switch = 0;
@@ -139,7 +148,7 @@ struct AccelPumpConfig {
     bool present = false;
     uint32_t address = 0;
     uint32_t size = 10;
-    uint8_t mode = 0;        // 0=Disabled, 1=Enabled
+    uint8_t mode = 0;        // AccelPumpMode::Simple = 0 (enable bit is kFeatureAccelPump in FeatureAddressTable::flags)
     float roc_trigger = 0.0f;// %/sec (stored as int16 * 10)
     uint16_t duration = 0;   // engine revolutions
     int8_t adjustment = 0;   // fuel %
@@ -158,6 +167,12 @@ struct QuickShiftConfig {
     std::array<uint8_t, 4> channel_modes{0, 0, 0, 0};
 };
 
+struct LaunchControlDigitalInput {
+    uint8_t input_channel = 0;
+    uint8_t trigger_state = 0;
+    uint16_t filter_time = 0;
+};
+
 struct LaunchControlConfig {
     bool present = false;
     uint32_t address = 0;
@@ -169,6 +184,8 @@ struct LaunchControlConfig {
     uint8_t arm_mode = 0;
     uint8_t can_mode = 0;
     float activate_timer_s = 0.0f;
+    LaunchControlDigitalInput arm_switch{};       // bytes 25..28
+    LaunchControlDigitalInput activate_switch{};  // bytes 29..32
 };
 
 struct DeviceSummary {
@@ -239,6 +256,7 @@ public:
     bool read_channels(const std::vector<uint8_t>& ids, std::vector<ChannelReading>& out, std::string& err);
     bool read_live_telemetry(LiveTelemetry& out, std::string& err);
 
+    bool write_feature_flags(uint32_t feature_table_addr, uint32_t flags, std::string& err);
     bool write_tps_calibration(const TpsConfig& cfg, std::string& err);
     bool write_accel_pump(const AccelPumpConfig& cfg, std::string& err);
     bool write_quick_shift(const QuickShiftConfig& cfg, std::string& err);

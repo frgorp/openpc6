@@ -14,6 +14,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <hidsdi.h>
+#include <hidpi.h>
 #include <setupapi.h>
 #elif defined(__linux__)
 #include <dirent.h>
@@ -93,8 +94,10 @@ public:
         buf[0] = 0x00; // Report ID 0
         std::memcpy(buf + 1, payload.data(), 64);
         ssize_t n = ::write(fd_, buf, sizeof(buf));
-        if (n < 0) {
-            err = std::string("hidraw write failed: ") + std::strerror(errno);
+        if (n != static_cast<ssize_t>(sizeof(buf))) {
+            err = (n < 0)
+                ? (std::string("hidraw write failed: ") + std::strerror(errno))
+                : ("hidraw short write (" + std::to_string(n) + "/65 bytes)");
             return false;
         }
         return true;
@@ -119,16 +122,20 @@ public:
             err = std::string("hidraw read failed: ") + std::strerror(errno);
             return -1;
         }
-        if (n == 65 && buf[0] == 0x00) {
+        if (n == 0) {
+            err = "hidraw device disconnected (EOF)";
+            return -1;
+        }
+        if (n == 65) {
             std::memcpy(out.data(), buf + 1, 64);
             return 1;
         }
-        if (n >= 64) {
+        if (n == 64) {
             std::memcpy(out.data(), buf, 64);
             return 1;
         }
         out.fill(0);
-        if (n > 0) std::memcpy(out.data(), buf, static_cast<size_t>(n));
+        std::memcpy(out.data(), buf, static_cast<size_t>(n));
         return 1;
     }
 
@@ -190,7 +197,8 @@ std::unique_ptr<IHidTransport> open_hid_device(const HidDeviceInfo& info, std::s
 
 class WinHidTransport final : public IHidTransport {
 public:
-    WinHidTransport(HANDLE h, HidDeviceInfo info) : h_(h), info_(std::move(info)) {
+    WinHidTransport(HANDLE h, HidDeviceInfo info, size_t in_len, size_t out_len)
+        : h_(h), info_(std::move(info)), in_len_(in_len), out_len_(out_len) {
         ev_read_ = CreateEventA(nullptr, TRUE, FALSE, nullptr);
         ev_write_ = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     }
@@ -203,7 +211,7 @@ public:
     bool is_open() const override { return h_ != INVALID_HANDLE_VALUE; }
     void close() override {
         if (h_ != INVALID_HANDLE_VALUE) {
-            CancelIo(h_);
+            CancelIoEx(h_, nullptr);
             CloseHandle(h_);
             h_ = INVALID_HANDLE_VALUE;
         }
@@ -214,15 +222,19 @@ public:
 
     bool write_report(const std::array<uint8_t, 64>& payload, std::string& err) override {
         if (h_ == INVALID_HANDLE_VALUE) { err = "HID device closed"; return false; }
-        uint8_t buf[65];
-        buf[0] = 0x00;
-        std::memcpy(buf + 1, payload.data(), 64);
+        std::vector<uint8_t> buf(out_len_, 0);
+        if (out_len_ >= 65) {
+            buf[0] = 0x00;
+            std::memcpy(buf.data() + 1, payload.data(), 64);
+        } else {
+            std::memcpy(buf.data(), payload.data(), std::min<size_t>(64, out_len_));
+        }
 
         ResetEvent(ev_write_);
         OVERLAPPED ov{};
         ov.hEvent = ev_write_;
         DWORD written = 0;
-        BOOL ok = WriteFile(h_, buf, sizeof(buf), &written, &ov);
+        BOOL ok = WriteFile(h_, buf.data(), static_cast<DWORD>(buf.size()), &written, &ov);
         if (!ok) {
             DWORD gle = GetLastError();
             if (gle != ERROR_IO_PENDING) {
@@ -231,7 +243,9 @@ public:
             }
             DWORD w = WaitForSingleObject(ev_write_, 1000);
             if (w != WAIT_OBJECT_0) {
-                CancelIo(h_);
+                CancelIoEx(h_, &ov);
+                DWORD dummy = 0;
+                GetOverlappedResult(h_, &ov, &dummy, TRUE);
                 err = "Windows HID WriteFile timeout";
                 return false;
             }
@@ -240,17 +254,21 @@ public:
                 return false;
             }
         }
+        if (written != static_cast<DWORD>(buf.size())) {
+            err = "Windows HID short write";
+            return false;
+        }
         return true;
     }
 
     int read_report(std::array<uint8_t, 64>& out, int timeout_ms, std::string& err) override {
         if (h_ == INVALID_HANDLE_VALUE) { err = "HID device closed"; return -1; }
-        uint8_t buf[65]{};
+        std::vector<uint8_t> buf(in_len_, 0);
         ResetEvent(ev_read_);
         OVERLAPPED ov{};
         ov.hEvent = ev_read_;
         DWORD got = 0;
-        BOOL ok = ReadFile(h_, buf, sizeof(buf), &got, &ov);
+        BOOL ok = ReadFile(h_, buf.data(), static_cast<DWORD>(buf.size()), &got, &ov);
         if (!ok) {
             DWORD gle = GetLastError();
             if (gle != ERROR_IO_PENDING) {
@@ -259,7 +277,9 @@ public:
             }
             DWORD w = WaitForSingleObject(ev_read_, static_cast<DWORD>(std::max(1, timeout_ms)));
             if (w == WAIT_TIMEOUT) {
-                CancelIo(h_);
+                CancelIoEx(h_, &ov);
+                DWORD dummy = 0;
+                GetOverlappedResult(h_, &ov, &dummy, TRUE);
                 return 0;
             }
             if (w != WAIT_OBJECT_0 || !GetOverlappedResult(h_, &ov, &got, FALSE)) {
@@ -267,9 +287,13 @@ public:
                 return -1;
             }
         }
-        if (got >= 65) std::memcpy(out.data(), buf + 1, 64);
-        else if (got >= 64) std::memcpy(out.data(), buf, 64);
-        else { out.fill(0); if (got > 1) std::memcpy(out.data(), buf + 1, got - 1); }
+        if (got == 0) {
+            err = "Windows HID device disconnected (EOF)";
+            return -1;
+        }
+        if (got >= 65) std::memcpy(out.data(), buf.data() + 1, 64);
+        else if (got == 64) std::memcpy(out.data(), buf.data(), 64);
+        else { out.fill(0); std::memcpy(out.data(), buf.data(), got); }
         return 1;
     }
 
@@ -278,6 +302,8 @@ private:
     HANDLE ev_read_ = nullptr;
     HANDLE ev_write_ = nullptr;
     HidDeviceInfo info_;
+    size_t in_len_ = 65;
+    size_t out_len_ = 65;
 };
 
 std::vector<HidDeviceInfo> enumerate_dynojet_devices() {
@@ -310,8 +336,10 @@ std::vector<HidDeviceInfo> enumerate_dynojet_devices() {
             info.pid = attrs.ProductID;
             info.product_name = product_name_for_pid(attrs.ProductID);
             wchar_t wbuf[128]{};
-            if (HidD_GetSerialNumberString(h, wbuf, sizeof(wbuf))) {
-                for (int i = 0; wbuf[i]; ++i) info.serial.push_back(static_cast<char>(wbuf[i] & 0x7F));
+            if (HidD_GetSerialNumberString(h, wbuf, sizeof(wbuf) - sizeof(wchar_t))) {
+                for (int i = 0; i < 127 && wbuf[i]; ++i) {
+                    if (wbuf[i] >= 0x20 && wbuf[i] < 0x7F) info.serial.push_back(static_cast<char>(wbuf[i]));
+                }
             }
             res.push_back(std::move(info));
         }
@@ -330,8 +358,20 @@ std::unique_ptr<IHidTransport> open_hid_device(const HidDeviceInfo& info, std::s
               " — close Dynojet Power Core if it is open)";
         return nullptr;
     }
-    HidD_SetNumInputBuffers(h, 64);
-    return std::make_unique<WinHidTransport>(h, info);
+    if (!HidD_SetNumInputBuffers(h, 512)) {
+        HidD_SetNumInputBuffers(h, 200);
+    }
+    size_t in_len = 65, out_len = 65;
+    PHIDP_PREPARSED_DATA preparsed = nullptr;
+    if (HidD_GetPreparsedData(h, &preparsed) && preparsed) {
+        HIDP_CAPS caps{};
+        if (HidP_GetCaps(preparsed, &caps) == HIDP_STATUS_SUCCESS) {
+            if (caps.InputReportByteLength >= 64) in_len = caps.InputReportByteLength;
+            if (caps.OutputReportByteLength >= 64) out_len = caps.OutputReportByteLength;
+        }
+        HidD_FreePreparsedData(preparsed);
+    }
+    return std::make_unique<WinHidTransport>(h, info, in_len, out_len);
 }
 
 #else
@@ -355,15 +395,15 @@ public:
         fram_.assign(0x8000, 0x00);
 
         // 1. Manufacturing @ Flash 0x20000 (24B) & 0x6100 (32B)
+        std::memset(&flash_[0x20000], 0, 24);
         wr_le32(&flash_[0x20000], 56);
         std::memcpy(&flash_[0x20004], "PC6-22014", 9);
-        flash_[0x20004 + 9] = 0;
         wr_le32(&flash_[0x20014], 22014);
         // GUID + Serial @ 0x6100
+        std::memset(&flash_[0x6100], 0, 32);
         const uint8_t guid[16] = {0x06,0x22,0x01,0x40,0xFA,0xCE,0x42,0x00,0x99,0x11,0x22,0x33,0x44,0x55,0x66,0x77};
         std::memcpy(&flash_[0x6100], guid, 16);
         std::memcpy(&flash_[0x6110], "FZ6-SIM-0022014", 15);
-        flash_[0x6110 + 15] = 0;
 
         // 2. DefaultAddressTable @ Flash 0x5000 (24B)
         constexpr uint32_t kTableListAddr   = 0x80005000u;
@@ -385,6 +425,7 @@ public:
         wr_le32(&flash_[0x7010], 0x7080);
 
         // SystemInfo @ 0x7040 (23B)
+        std::memset(&flash_[0x7040], 0, 23);
         wr_le32(&flash_[0x7040], 23);
         flash_[0x7044] = 4; // 4 channels
         flash_[0x7045] = 4; // 4 cylinders (FZ6 inline-4!)
@@ -405,6 +446,7 @@ public:
         wr_le32(&flash_[0x70A2], static_cast<uint32_t>(-8));
 
         // 4. RWFlashAddressTable @ 0x8000 -> Device @ 0x8040
+        std::memset(&flash_[0x8000], 0, 20);
         wr_le32(&flash_[0x8000], 20);
         wr_le32(&flash_[0x8004], 0x8040);
         wr_le32(&flash_[0x8040], 24);
@@ -424,7 +466,7 @@ public:
 
         // FeatureAddressTable @ 0x6900
         wr_le32(&fram_[0x6900], 44);
-        wr_le32(&fram_[0x6904], 0x000000FFu); // feature flags
+        wr_le32(&fram_[0x6904], 0x00000000u); // feature flags (all disabled initially)
         wr_le32(&fram_[0x690C], 0x80006B00u); // QuickShift
         wr_le32(&fram_[0x691C], 0x80006A80u); // AccelPump
         wr_le32(&fram_[0x6924], 0x80006B80u); // LaunchControl
@@ -462,6 +504,9 @@ public:
         // LaunchControl @ 0x6B80 (33B)
         wr_le32(&fram_[0x6B80], 33);
         wr_le16(&fram_[0x6B84], 6500);
+        // ArmSwitchInput (bytes 25..28) & ActivateSwitchInput (bytes 29..32)
+        fram_[0x6B80 + 25] = 1; fram_[0x6B80 + 26] = 1; wr_le16(&fram_[0x6B80 + 27], 25);
+        fram_[0x6B80 + 29] = 2; fram_[0x6B80 + 30] = 1; wr_le16(&fram_[0x6B80 + 31], 30);
 
         // 6. Populate initial FZ6 map into FRAM!
         PvmFile fz6 = create_fz6_default_map();
@@ -492,7 +537,7 @@ public:
         } else {
             uint16_t cmd = rd_le16(&rpt[4]);
             uint16_t len = rd_le16(&rpt[6]);
-            if (len < 4 || len > 4096) return true;
+            if (len < 4 || len > 4096) { rx_active_ = false; return true; }
             rx_msg_.route = route;
             rx_msg_.command = cmd;
             rx_expected_ = static_cast<size_t>(len - 4);
@@ -554,6 +599,7 @@ private:
                 if (req.data.size() < 6) { rep.data = {1}; break; }
                 uint32_t off = rd_le32(&req.data[0]);
                 uint16_t len = rd_le16(&req.data[4]);
+                if (len > 4091 || static_cast<uint64_t>(off) + len > 0x200000ull) { rep.data = {1}; break; }
                 rep.data.assign(1 + len, 0xFF);
                 rep.data[0] = 0;
                 if (off < flash_.size()) {
@@ -566,7 +612,7 @@ private:
                 if (req.data.size() < 6) { rep.data = {1}; break; }
                 uint32_t off = rd_le32(&req.data[0]);
                 uint16_t len = rd_le16(&req.data[4]);
-                if (static_cast<size_t>(off) + len > fram_.size()) { rep.data = {1}; break; }
+                if (len > 4091 || static_cast<uint64_t>(off) + len > fram_.size()) { rep.data = {1}; break; }
                 rep.data.assign(1 + len, 0);
                 rep.data[0] = 0;
                 std::memcpy(rep.data.data() + 1, fram_.data() + off, len);
@@ -576,7 +622,7 @@ private:
                 if (req.data.size() < 6) { rep.data = {1}; break; }
                 uint32_t off = rd_le32(&req.data[0]);
                 uint16_t len = rd_le16(&req.data[4]);
-                if (req.data.size() < 6u + len || static_cast<size_t>(off) + len > fram_.size()) {
+                if (req.data.size() < 6u + len || static_cast<uint64_t>(off) + len > fram_.size()) {
                     rep.data = {1}; break;
                 }
                 std::memcpy(fram_.data() + off, req.data.data() + 6, len);
@@ -590,9 +636,9 @@ private:
             case MainUsbCommand::UpdateDevice:
                 rep.data.assign(4, 0); break;
             case MainUsbCommand::GetErrorStatus:
-                rep.data.assign(4, 0); break;
+                rep.data.assign(44, 0); break;
             case MainUsbCommand::ClearErrors:
-                rep.data = {0}; break;
+                rep.data.assign(4, 0); break;
             case MainUsbCommand::GetChannelStatus: {
                 double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time_).count();
                 // Simulate realistic FZ6 dyno sweep (2500 -> 13200 RPM, varying throttle)

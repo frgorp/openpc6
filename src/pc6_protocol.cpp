@@ -55,7 +55,8 @@ constexpr uint8_t kChannelPrec[248] = {
 };
 
 bool is_valid_flash_addr(uint32_t addr) { return addr > 0 && addr < 0x00200000u; }
-bool is_valid_fram_addr(uint32_t addr) { return addr >= 0x80000000u && addr < 0x80008000u; }
+uint32_t norm_fram_addr(uint32_t raw) { return raw == 0 ? 0u : (raw | 0x80000000u); }
+bool is_valid_fram_addr(uint32_t addr) { return addr > 0x80000000u && addr < 0x80008000u; }
 
 double pow10i(int p) {
     double r = 1.0;
@@ -248,6 +249,10 @@ bool Pc6Client::update_device(std::string& err) {
 bool Pc6Client::get_error_status(std::vector<uint8_t>& raw_errors, std::string& err) {
     UsbV3Message resp;
     if (!session_.exchange(static_cast<uint16_t>(MainUsbCommand::GetErrorStatus), {}, resp, 500, err)) return false;
+    if (resp.data.size() != 44) {
+        err = "GetErrorStatus invalid response length (" + std::to_string(resp.data.size()) + " != 44)";
+        return false;
+    }
     raw_errors = std::move(resp.data);
     return true;
 }
@@ -255,7 +260,7 @@ bool Pc6Client::get_error_status(std::vector<uint8_t>& raw_errors, std::string& 
 bool Pc6Client::clear_errors(std::string& err) {
     UsbV3Message resp;
     if (!session_.exchange(static_cast<uint16_t>(MainUsbCommand::ClearErrors), {}, resp, 500, err)) return false;
-    if (resp.data.empty() || resp.data[0] != 0) { err = "ClearErrors NAK"; return false; }
+    if (resp.data.size() != 4 || rd_i32(resp.data.data()) != 0) { err = "ClearErrors NAK"; return false; }
     return true;
 }
 
@@ -282,9 +287,9 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
     if (!read_memory(0x5000u, 24, da, err)) return false;
     out.default_addrs.size = rd_u32(da.data() + 0);
     if (out.default_addrs.size == 0) out.default_addrs.size = 24;
-    out.default_addrs.table_list_addr = rd_u32(da.data() + 4);
-    out.default_addrs.exempt_table_list_addr = rd_u32(da.data() + 8);
-    out.default_addrs.fram_addr_table_addr = rd_u32(da.data() + 12);
+    out.default_addrs.table_list_addr = norm_fram_addr(rd_u32(da.data() + 4));
+    out.default_addrs.exempt_table_list_addr = norm_fram_addr(rd_u32(da.data() + 8));
+    out.default_addrs.fram_addr_table_addr = norm_fram_addr(rd_u32(da.data() + 12));
     out.default_addrs.rw_flash_addr_table_addr = rd_u32(da.data() + 16);
     out.default_addrs.ro_flash_addr_table_addr = rd_u32(da.data() + 20);
 
@@ -358,22 +363,22 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
         std::string tmp_err;
         if (read_memory(out.default_addrs.fram_addr_table_addr, 68, fa, tmp_err)) {
             out.fram_addrs.size = rd_u32(fa.data() + 0);
-            out.fram_addrs.feature_addr_table = rd_u32(fa.data() + 4);
-            out.fram_addrs.tps_config = rd_u32(fa.data() + 8);
-            out.fram_addrs.speed_gear_config = rd_u32(fa.data() + 12);
-            out.fram_addrs.j1850_config = rd_u32(fa.data() + 16);
-            out.fram_addrs.engine_temp_config = rd_u32(fa.data() + 20);
-            out.fram_addrs.pressure_config = rd_u32(fa.data() + 24);
-            out.fram_addrs.system_voltage_config = rd_u32(fa.data() + 28);
-            out.fram_addrs.wideband_config = rd_u32(fa.data() + 32);
-            out.fram_addrs.o2_config = rd_u32(fa.data() + 36);
-            out.fram_addrs.trim_pot_config = rd_u32(fa.data() + 40);
-            out.fram_addrs.pw_tuning_config = rd_u32(fa.data() + 44);
-            out.fram_addrs.network_config = rd_u32(fa.data() + 48);
-            out.fram_addrs.can_rx_config = rd_u32(fa.data() + 52);
-            out.fram_addrs.can_tx_config = rd_u32(fa.data() + 56);
-            out.fram_addrs.multi_map_config = rd_u32(fa.data() + 60);
-            out.fram_addrs.global_trim_config = rd_u32(fa.data() + 64);
+            out.fram_addrs.feature_addr_table = norm_fram_addr(rd_u32(fa.data() + 4));
+            out.fram_addrs.tps_config = norm_fram_addr(rd_u32(fa.data() + 8));
+            out.fram_addrs.speed_gear_config = norm_fram_addr(rd_u32(fa.data() + 12));
+            out.fram_addrs.j1850_config = norm_fram_addr(rd_u32(fa.data() + 16));
+            out.fram_addrs.engine_temp_config = norm_fram_addr(rd_u32(fa.data() + 20));
+            out.fram_addrs.pressure_config = norm_fram_addr(rd_u32(fa.data() + 24));
+            out.fram_addrs.system_voltage_config = norm_fram_addr(rd_u32(fa.data() + 28));
+            out.fram_addrs.wideband_config = norm_fram_addr(rd_u32(fa.data() + 32));
+            out.fram_addrs.o2_config = norm_fram_addr(rd_u32(fa.data() + 36));
+            out.fram_addrs.trim_pot_config = norm_fram_addr(rd_u32(fa.data() + 40));
+            out.fram_addrs.pw_tuning_config = norm_fram_addr(rd_u32(fa.data() + 44));
+            out.fram_addrs.network_config = norm_fram_addr(rd_u32(fa.data() + 48));
+            out.fram_addrs.can_rx_config = norm_fram_addr(rd_u32(fa.data() + 52));
+            out.fram_addrs.can_tx_config = norm_fram_addr(rd_u32(fa.data() + 56));
+            out.fram_addrs.multi_map_config = norm_fram_addr(rd_u32(fa.data() + 60));
+            out.fram_addrs.global_trim_config = norm_fram_addr(rd_u32(fa.data() + 64));
 
             // TPS Config (52 bytes)
             if (is_valid_fram_addr(out.fram_addrs.tps_config)) {
@@ -399,17 +404,18 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
             if (is_valid_fram_addr(out.fram_addrs.feature_addr_table)) {
                 std::vector<uint8_t> ft;
                 if (read_memory(out.fram_addrs.feature_addr_table, 44, ft, tmp_err)) {
+                    out.feature_addrs.address = out.fram_addrs.feature_addr_table;
                     out.feature_addrs.size = rd_u32(ft.data() + 0);
                     out.feature_addrs.flags = rd_u32(ft.data() + 4);
-                    out.feature_addrs.map_switch = rd_u32(ft.data() + 8);
-                    out.feature_addrs.quick_shifter = rd_u32(ft.data() + 12);
-                    out.feature_addrs.rev_limiter = rd_u32(ft.data() + 16);
-                    out.feature_addrs.rev_xtend = rd_u32(ft.data() + 20);
-                    out.feature_addrs.start_fuel = rd_u32(ft.data() + 24);
-                    out.feature_addrs.accel_pump = rd_u32(ft.data() + 28);
-                    out.feature_addrs.auto_tune = rd_u32(ft.data() + 32);
-                    out.feature_addrs.launch_control = rd_u32(ft.data() + 36);
-                    out.feature_addrs.speed_limiter = rd_u32(ft.data() + 40);
+                    out.feature_addrs.map_switch = norm_fram_addr(rd_u32(ft.data() + 8));
+                    out.feature_addrs.quick_shifter = norm_fram_addr(rd_u32(ft.data() + 12));
+                    out.feature_addrs.rev_limiter = norm_fram_addr(rd_u32(ft.data() + 16));
+                    out.feature_addrs.rev_xtend = norm_fram_addr(rd_u32(ft.data() + 20));
+                    out.feature_addrs.start_fuel = norm_fram_addr(rd_u32(ft.data() + 24));
+                    out.feature_addrs.accel_pump = norm_fram_addr(rd_u32(ft.data() + 28));
+                    out.feature_addrs.auto_tune = norm_fram_addr(rd_u32(ft.data() + 32));
+                    out.feature_addrs.launch_control = norm_fram_addr(rd_u32(ft.data() + 36));
+                    out.feature_addrs.speed_limiter = norm_fram_addr(rd_u32(ft.data() + 40));
 
                     if (is_valid_fram_addr(out.feature_addrs.accel_pump)) {
                         std::vector<uint8_t> ap;
@@ -457,6 +463,12 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
                             out.launch_ctrl.arm_mode = lc[19];
                             out.launch_ctrl.can_mode = lc[20];
                             out.launch_ctrl.activate_timer_s = rd_i32(lc.data() + 21) / 1000.0f;
+                            out.launch_ctrl.arm_switch.input_channel = lc[25];
+                            out.launch_ctrl.arm_switch.trigger_state = lc[26];
+                            out.launch_ctrl.arm_switch.filter_time = rd_u16(lc.data() + 27);
+                            out.launch_ctrl.activate_switch.input_channel = lc[29];
+                            out.launch_ctrl.activate_switch.trigger_state = lc[30];
+                            out.launch_ctrl.activate_switch.filter_time = rd_u16(lc.data() + 31);
                         }
                     }
                 }
@@ -634,6 +646,8 @@ bool Pc6Client::write_map(const DeviceSummary& summary, const PvmDeviceMap& map_
         float fuel_lo = summary.ex_cfg.present ? static_cast<float>(summary.ex_cfg.min_fuel_change) : -15.0f;
         float ign_hi  = summary.ex_cfg.present ? static_cast<float>(summary.ex_cfg.max_ign_change)  : 8.0f;
         float ign_lo  = summary.ex_cfg.present ? static_cast<float>(summary.ex_cfg.min_ign_change)  : -8.0f;
+        if (fuel_lo > fuel_hi) std::swap(fuel_lo, fuel_hi);
+        if (ign_lo > ign_hi) std::swap(ign_lo, ign_hi);
         for (auto& t : map.tables) {
             if (t.table_class == static_cast<uint8_t>(PvmTableClass::FuelAdjustment)) {
                 for (float& v : t.values) v = std::clamp(v, fuel_lo, fuel_hi);
@@ -740,8 +754,29 @@ bool Pc6Client::read_live_telemetry(LiveTelemetry& out, std::string& err) {
     return true;
 }
 
+static void trim_config_blob(std::vector<uint8_t>& b, uint32_t cfg_size) {
+    if (cfg_size > 0 && cfg_size < b.size()) {
+        wr_u32(&b[0], cfg_size);
+        b.resize(cfg_size);
+    }
+}
+
+bool Pc6Client::write_feature_flags(uint32_t feature_table_addr, uint32_t flags, std::string& err) {
+    uint32_t addr = norm_fram_addr(feature_table_addr);
+    if (!is_valid_fram_addr(addr)) {
+        err = "FeatureAddressTable address unavailable";
+        return false;
+    }
+    std::vector<uint8_t> b(4, 0);
+    wr_u32(&b[0], flags);
+    if (!write_fram(addr + 4, b, err)) return false;
+    if (!clear_errors(err)) return false;
+    return update_device(err);
+}
+
 bool Pc6Client::write_tps_calibration(const TpsConfig& cfg, std::string& err) {
-    if (!cfg.present || !is_valid_fram_addr(cfg.address)) {
+    uint32_t addr = norm_fram_addr(cfg.address);
+    if (!cfg.present || !is_valid_fram_addr(addr)) {
         err = "TPS config address unavailable";
         return false;
     }
@@ -757,12 +792,15 @@ bool Pc6Client::write_tps_calibration(const TpsConfig& cfg, std::string& err) {
         wr_u16(&b[12 + i * 2], cfg.voltages_mv[i]);
         wr_u16(&b[32 + i * 2], cfg.tps_x10[i]);
     }
-    if (!write_fram(cfg.address, b, err)) return false;
+    trim_config_blob(b, cfg.size);
+    if (!write_fram(addr, b, err)) return false;
+    if (!clear_errors(err)) return false;
     return update_device(err);
 }
 
 bool Pc6Client::write_accel_pump(const AccelPumpConfig& cfg, std::string& err) {
-    if (!cfg.present || !is_valid_fram_addr(cfg.address)) {
+    uint32_t addr = norm_fram_addr(cfg.address);
+    if (!cfg.present || !is_valid_fram_addr(addr)) {
         err = "AccelPump config address unavailable";
         return false;
     }
@@ -773,12 +811,15 @@ bool Pc6Client::write_accel_pump(const AccelPumpConfig& cfg, std::string& err) {
     wr_u16(&b[5], static_cast<uint16_t>(roc));
     wr_u16(&b[7], cfg.duration);
     b[9] = static_cast<uint8_t>(cfg.adjustment);
-    if (!write_fram(cfg.address, b, err)) return false;
+    trim_config_blob(b, cfg.size);
+    if (!write_fram(addr, b, err)) return false;
+    if (!clear_errors(err)) return false;
     return update_device(err);
 }
 
 bool Pc6Client::write_quick_shift(const QuickShiftConfig& cfg, std::string& err) {
-    if (!cfg.present || !is_valid_fram_addr(cfg.address)) {
+    uint32_t addr = norm_fram_addr(cfg.address);
+    if (!cfg.present || !is_valid_fram_addr(addr)) {
         err = "QuickShift config address unavailable";
         return false;
     }
@@ -790,15 +831,19 @@ bool Pc6Client::write_quick_shift(const QuickShiftConfig& cfg, std::string& err)
     wr_u16(&b[7], cfg.min_rpm);
     wr_u16(&b[9], cfg.filter_time);
     for (int i = 0; i < 5; ++i) {
-        wr_u32(&b[11 + i * 4], static_cast<uint32_t>(std::max(0.0f, cfg.kill_times_ms[i]) * 1000.0f));
+        float ms = std::max(0.0f, cfg.kill_times_ms[i]);
+        wr_u32(&b[11 + i * 4], static_cast<uint32_t>(std::round(ms * 1000.0f)));
     }
     for (int i = 0; i < 4; ++i) b[31 + i] = cfg.channel_modes[i];
-    if (!write_fram(cfg.address, b, err)) return false;
+    trim_config_blob(b, cfg.size);
+    if (!write_fram(addr, b, err)) return false;
+    if (!clear_errors(err)) return false;
     return update_device(err);
 }
 
 bool Pc6Client::write_launch_control(const LaunchControlConfig& cfg, std::string& err) {
-    if (!cfg.present || !is_valid_fram_addr(cfg.address)) {
+    uint32_t addr = norm_fram_addr(cfg.address);
+    if (!cfg.present || !is_valid_fram_addr(addr)) {
         err = "LaunchControl config address unavailable";
         return false;
     }
@@ -812,8 +857,17 @@ bool Pc6Client::write_launch_control(const LaunchControlConfig& cfg, std::string
     b[18] = cfg.enable_map_pos;
     b[19] = cfg.arm_mode;
     b[20] = cfg.can_mode;
-    wr_u32(&b[21], static_cast<uint32_t>(std::max(0.0f, cfg.activate_timer_s) * 1000.0f));
-    if (!write_fram(cfg.address, b, err)) return false;
+    int32_t timer_ms = static_cast<int32_t>(std::round(static_cast<double>(cfg.activate_timer_s) * 1000.0));
+    wr_u32(&b[21], static_cast<uint32_t>(timer_ms));
+    b[25] = cfg.arm_switch.input_channel;
+    b[26] = cfg.arm_switch.trigger_state;
+    wr_u16(&b[27], cfg.arm_switch.filter_time);
+    b[29] = cfg.activate_switch.input_channel;
+    b[30] = cfg.activate_switch.trigger_state;
+    wr_u16(&b[31], cfg.activate_switch.filter_time);
+    trim_config_blob(b, cfg.size);
+    if (!write_fram(addr, b, err)) return false;
+    if (!clear_errors(err)) return false;
     return update_device(err);
 }
 

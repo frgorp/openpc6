@@ -27,6 +27,11 @@ static void test_usbv3_framing() {
     assert(reports[1][4] == 56 && reports[1][63] == 115);
     assert(reports[2][4] == 116 && reports[2][63] == 175);
     assert(reports[3][4] == 176 && reports[3][27] == 199);
+
+    // Reject oversized UsbV3 payload (> 4092 bytes)
+    UsbV3Message oversized;
+    oversized.data.assign(4093, 0xAA);
+    assert(UsbV3Session::encode_message(oversized).empty());
     std::cout << "[PASS] test_usbv3_framing\n";
 }
 
@@ -75,6 +80,24 @@ static void test_p6m_pvm_roundtrip() {
     assert(import_table_csv(copy_dev, 0, csv, err));
     assert(copy_dev.tables[0].values == parsed5.devices[0].tables[0].values);
 
+    // Test multi-position FRAM notes layout
+    PvmDeviceMap multi_note_dev = parsed5.devices[0];
+    multi_note_dev.notes = {{1, "Slot 1 Street"}, {2, "Slot 2 Track"}};
+    FramMapBlobs blobs;
+    assert(build_fram_map_blobs(multi_note_dev, 0x80005000u, blobs, err));
+    assert(blobs.notes_data.size() == 512);
+    assert(std::string(reinterpret_cast<const char*>(blobs.notes_data.data())) == "Slot 1 Street");
+    assert(std::string(reinterpret_cast<const char*>(blobs.notes_data.data() + 256)) == "Slot 2 Track");
+
+    // Test negative headers_off rejection (no OOB wraparound)
+    std::vector<uint8_t> bad(64, 0);
+    bad[0] = 5; // v5
+    bad[8] = 48; // table_list_off = 48
+    bad[48] = 1; // num_headers = 1
+    bad[52] = 0xF0; bad[53] = 0xFF; bad[54] = 0xFF; bad[55] = 0xFF; // headers_off = -16
+    PvmFile bad_out;
+    assert(!parse_pvm_bytes(bad, bad_out, err));
+
     std::cout << "[PASS] test_p6m_pvm_roundtrip\n";
 }
 
@@ -119,31 +142,43 @@ static void test_simulator_end_to_end() {
     assert(t.tps >= 0.0f && t.tps <= 100.0f);
     assert(t.battery_volts > 10.0f && t.battery_volts < 16.0f);
 
-    // Config writes (TPS, AccelPump, QuickShift, LaunchControl)
+    // Error status (44B) & ClearErrors (4B) contracts
+    std::vector<uint8_t> errs;
+    assert(client.get_error_status(errs, err));
+    assert(errs.size() == 44);
+    assert(client.clear_errors(err));
+
+    // Config writes (TPS, AccelPump, QuickShift, LaunchControl, FeatureFlags)
     TpsConfig tps = sum.tps_cfg;
     tps.voltages_mv[0] = 740;
     tps.voltages_mv[1] = 4280;
     assert(client.write_tps_calibration(tps, err));
 
     AccelPumpConfig ap = sum.accel_pump;
-    ap.mode = 1; ap.roc_trigger = 75.5f; ap.duration = 20; ap.adjustment = 7;
+    ap.mode = 0; ap.roc_trigger = 75.5f; ap.duration = 20; ap.adjustment = 7;
     assert(client.write_accel_pump(ap, err));
+    assert(client.write_feature_flags(sum.feature_addrs.address, kFeatureAccelPump | kFeatureQuickShift, err));
 
     QuickShiftConfig qs = sum.quick_shift;
     qs.mode = 2; qs.min_rpm = 4500; qs.kill_times_ms[0] = 62.0f;
     assert(client.write_quick_shift(qs, err));
 
     LaunchControlConfig lc = sum.launch_ctrl;
+    assert(lc.arm_switch.input_channel == 1 && lc.arm_switch.filter_time == 25);
+    assert(lc.activate_switch.input_channel == 2 && lc.activate_switch.filter_time == 30);
     lc.rpm = 7200; lc.arm_mode = 1; lc.activate_timer_s = 1.5f;
     assert(client.write_launch_control(lc, err));
 
-    // Re-read summary to verify FRAM writes persisted
+    // Re-read summary to verify FRAM writes persisted (including LaunchControl switch bytes 25..32)
     DeviceSummary sum2;
     assert(client.read_device_summary(sum2, err));
     assert(sum2.tps_cfg.voltages_mv[0] == 740 && sum2.tps_cfg.voltages_mv[1] == 4280);
-    assert(sum2.accel_pump.mode == 1 && std::fabs(sum2.accel_pump.roc_trigger - 75.5f) < 0.05f && sum2.accel_pump.adjustment == 7);
+    assert(sum2.accel_pump.mode == 0 && std::fabs(sum2.accel_pump.roc_trigger - 75.5f) < 0.05f && sum2.accel_pump.adjustment == 7);
+    assert((sum2.feature_addrs.flags & (kFeatureAccelPump | kFeatureQuickShift)) == (kFeatureAccelPump | kFeatureQuickShift));
     assert(sum2.quick_shift.mode == 2 && sum2.quick_shift.min_rpm == 4500 && std::fabs(sum2.quick_shift.kill_times_ms[0] - 62.0f) < 0.05f);
     assert(sum2.launch_ctrl.rpm == 7200 && sum2.launch_ctrl.arm_mode == 1);
+    assert(sum2.launch_ctrl.arm_switch.input_channel == 1 && sum2.launch_ctrl.arm_switch.filter_time == 25);
+    assert(sum2.launch_ctrl.activate_switch.input_channel == 2 && sum2.launch_ctrl.activate_switch.filter_time == 30);
 
     std::cout << "[PASS] test_simulator_end_to_end\n";
 }

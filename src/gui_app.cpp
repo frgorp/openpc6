@@ -1049,7 +1049,7 @@ private:
             inp_tps_max_->value(buf);
         }
         if (summary_.accel_pump.present) {
-            chk_ap_en_->value(summary_.accel_pump.mode != 0 ? 1 : 0);
+            chk_ap_en_->value((summary_.feature_addrs.flags & kFeatureAccelPump) != 0 ? 1 : 0);
             std::snprintf(buf, sizeof(buf), "%.1f", summary_.accel_pump.roc_trigger);
             inp_ap_roc_->value(buf);
             std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(summary_.accel_pump.adjustment));
@@ -1146,7 +1146,7 @@ private:
     void write_accel_pump_cfg() {
         if (!connected_ || !client_) { fl_message("Connect to a device first."); return; }
         AccelPumpConfig cfg = summary_.accel_pump;
-        cfg.mode = chk_ap_en_->value() ? 1 : 0;
+        cfg.mode = 0; // AccelPumpMode::Simple (enable is controlled by FeatureAddressTable::Flags bit 0x10)
         cfg.roc_trigger = std::strtof(inp_ap_roc_->value(), nullptr);
         cfg.adjustment = static_cast<int8_t>(std::max(-50, std::min(50, std::atoi(inp_ap_fuel_->value()))));
         cfg.duration = static_cast<uint16_t>(std::max(0, std::atoi(inp_ap_dur_->value())));
@@ -1155,9 +1155,19 @@ private:
             fl_alert("Write Accelerator Pump failed:\n%s", err.c_str());
             return;
         }
+        uint32_t new_flags = summary_.feature_addrs.flags;
+        if (chk_ap_en_->value()) new_flags |= kFeatureAccelPump;
+        else new_flags &= ~kFeatureAccelPump;
+        if (summary_.feature_addrs.address && new_flags != summary_.feature_addrs.flags) {
+            if (!client_->write_feature_flags(summary_.feature_addrs.address, new_flags, err)) {
+                fl_alert("Write FeatureFlags failed:\n%s", err.c_str());
+                return;
+            }
+            summary_.feature_addrs.flags = new_flags;
+        }
         summary_.accel_pump = cfg;
         refresh_wire_log();
-        set_status("Accelerator Pump configuration written to PC6 FRAM.");
+        set_status("Accelerator Pump configuration & FeatureFlags written to PC6 FRAM.");
     }
 
     void write_quick_shift_cfg() {
@@ -1173,6 +1183,16 @@ private:
         if (!client_->write_quick_shift(cfg, err)) {
             fl_alert("Write Quick Shifter failed:\n%s", err.c_str());
             return;
+        }
+        uint32_t new_flags = summary_.feature_addrs.flags;
+        if (cfg.mode != 0) new_flags |= kFeatureQuickShift;
+        else new_flags &= ~kFeatureQuickShift;
+        if (summary_.feature_addrs.address && new_flags != summary_.feature_addrs.flags) {
+            if (!client_->write_feature_flags(summary_.feature_addrs.address, new_flags, err)) {
+                fl_alert("Write FeatureFlags failed:\n%s", err.c_str());
+                return;
+            }
+            summary_.feature_addrs.flags = new_flags;
         }
         summary_.quick_shift = cfg;
         refresh_wire_log();
@@ -1190,6 +1210,16 @@ private:
         if (!client_->write_launch_control(cfg, err)) {
             fl_alert("Write Launch Control failed:\n%s", err.c_str());
             return;
+        }
+        uint32_t new_flags = summary_.feature_addrs.flags;
+        if (cfg.arm_mode != 0) new_flags |= kFeatureLaunchControl;
+        else new_flags &= ~kFeatureLaunchControl;
+        if (summary_.feature_addrs.address && new_flags != summary_.feature_addrs.flags) {
+            if (!client_->write_feature_flags(summary_.feature_addrs.address, new_flags, err)) {
+                fl_alert("Write FeatureFlags failed:\n%s", err.c_str());
+                return;
+            }
+            summary_.feature_addrs.flags = new_flags;
         }
         summary_.launch_ctrl = cfg;
         refresh_wire_log();

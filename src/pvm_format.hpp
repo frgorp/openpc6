@@ -158,7 +158,7 @@ struct PvmDeviceMap {
 
 struct PvmFile {
     int32_t version = 5; // 2=.pvm single, 3=.pvm multi, 4=.p6m multi, 5=.p6m single
-    std::array<uint8_t, 8> sfm_mode{};
+    std::array<uint8_t, 8> sfm_mode{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     std::vector<PvmDeviceMap> devices;
 };
 

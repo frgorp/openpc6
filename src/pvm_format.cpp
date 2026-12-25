@@ -353,6 +353,19 @@ std::vector<uint8_t> PvmTable::serialize(int ds_threshold, int ds_slope) const {
                     out.insert(out.end(), tmp, tmp + 2);
                     break;
                 }
+                case PvmTableChannelType::U32: {
+                    uint8_t tmp[4];
+                    wr_u32(tmp, static_cast<uint32_t>(std::clamp(std::round(fv * scale), 0.0, 4294967295.0)));
+                    out.insert(out.end(), tmp, tmp + 4);
+                    break;
+                }
+                case PvmTableChannelType::S32: {
+                    uint8_t tmp[4];
+                    int32_t s = static_cast<int32_t>(std::clamp(std::round(fv * scale), -2147483648.0, 2147483647.0));
+                    wr_u32(tmp, static_cast<uint32_t>(s));
+                    out.insert(out.end(), tmp, tmp + 4);
+                    break;
+                }
                 default:
                     out.push_back(0);
                     break;
@@ -369,7 +382,8 @@ bool read_table_headers_from_buf(const std::vector<uint8_t>& buf, size_t headers
         err = "Invalid number of table headers";
         return false;
     }
-    if (headers_off + static_cast<size_t>(num_headers) * 16 > buf.size()) {
+    size_t hdr_bytes = static_cast<size_t>(num_headers) * 16;
+    if (headers_off > buf.size() || hdr_bytes > buf.size() - headers_off) {
         err = "Truncated table headers";
         return false;
     }
@@ -529,18 +543,23 @@ bool parse_pvm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::strin
         dev.ds_threshold = 60;
         dev.ds_slope = 2;
 
-        if (notes_off > 0 && notes_len > 0 && static_cast<size_t>(notes_off + notes_len) <= bytes.size()) {
+        if (notes_off > 0 && notes_len > 0 &&
+            static_cast<uint64_t>(notes_off) + static_cast<uint64_t>(notes_len) <= bytes.size()) {
             const char* np = reinterpret_cast<const char*>(&bytes[notes_off]);
             size_t slen = strnlen(np, static_cast<size_t>(notes_len));
             dev.notes.push_back({1, std::string(np, slen)});
         }
 
-        if (table_list_off < 0 || static_cast<size_t>(table_list_off + 8) > bytes.size()) {
+        if (table_list_off < 0 || static_cast<uint64_t>(table_list_off) + 8ull > bytes.size()) {
             err = "Invalid table list offset";
             return false;
         }
         int32_t num_headers = rd_i32(&bytes[table_list_off]);
         int32_t headers_off = rd_i32(&bytes[table_list_off + 4]);
+        if (headers_off < 0) {
+            err = "Invalid negative table headers offset";
+            return false;
+        }
         if (!read_table_headers_from_buf(bytes, static_cast<size_t>(headers_off), num_headers, dev, err)) {
             return false;
         }
@@ -557,7 +576,7 @@ bool parse_pvm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::strin
         int32_t num_devs = rd_i32(&bytes[12]);
         int32_t dev_hdrs_off = rd_i32(&bytes[16]);
         if (num_devs <= 0 || num_devs >= 4) { err = "Invalid target device count"; return false; }
-        if (dev_hdrs_off < 0 || static_cast<size_t>(dev_hdrs_off + num_devs * 44) > bytes.size()) {
+        if (dev_hdrs_off < 0 || static_cast<uint64_t>(dev_hdrs_off) + static_cast<uint64_t>(num_devs) * 44ull > bytes.size()) {
             err = "Truncated multi-device headers";
             return false;
         }
@@ -577,15 +596,15 @@ bool parse_pvm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::strin
             uint32_t sys_addr = rd_u32(h + 36) & 0x7FFFFFFFu;
             uint32_t wb_addr = rd_u32(h + 40) & 0x7FFFFFFFu;
 
-            if (sys_addr + 11 <= bytes.size()) dev.system_info = PvmSystemInfo::deserialize(&bytes[sys_addr]);
-            if (wb_addr + 15 <= bytes.size()) dev.wideband_info = PvmWidebandInfo::deserialize(&bytes[wb_addr]);
-            if (notes_len > 0 && notes_addr + static_cast<uint32_t>(notes_len) <= bytes.size()) {
-                int count = notes_len / 256;
-                if (count <= 0) count = 1;
+            if (static_cast<uint64_t>(sys_addr) + 11ull <= bytes.size()) dev.system_info = PvmSystemInfo::deserialize(&bytes[sys_addr]);
+            if (static_cast<uint64_t>(wb_addr) + 15ull <= bytes.size()) dev.wideband_info = PvmWidebandInfo::deserialize(&bytes[wb_addr]);
+            if (notes_len > 0 && static_cast<uint64_t>(notes_addr) + static_cast<uint64_t>(notes_len) <= bytes.size()) {
+                size_t total_notes = static_cast<size_t>(notes_len);
+                int count = static_cast<int>((total_notes + 255) / 256);
                 for (int ni = 0; ni < count; ++ni) {
-                    size_t off = notes_addr + ni * 256;
-                    size_t chunk = std::min<size_t>(256, bytes.size() - off);
-                    const char* np = reinterpret_cast<const char*>(&bytes[off]);
+                    size_t rel = static_cast<size_t>(ni) * 256;
+                    size_t chunk = std::min<size_t>(256, total_notes - rel);
+                    const char* np = reinterpret_cast<const char*>(&bytes[notes_addr + rel]);
                     size_t slen = strnlen(np, chunk);
                     if (slen > 0 || ni == 0) dev.notes.push_back({ni + 1, std::string(np, slen)});
                 }
@@ -623,8 +642,19 @@ std::vector<uint8_t> serialize_pvm_bytes(const PvmFile& file, bool force_p6m) {
         }
     }
 
-    if (file.devices.size() == 1 && file.devices[0].type != PvmDeviceType::DFC) {
-        PvmDeviceMap dev = file.devices[0];
+    std::vector<PvmDeviceMap> non_empty_devs;
+    for (const auto& d : file.devices) {
+        if (!d.tables.empty() && non_empty_devs.size() < 3) non_empty_devs.push_back(d);
+    }
+    if (non_empty_devs.empty()) return out;
+
+    bool can_single = (non_empty_devs.size() == 1 &&
+                       non_empty_devs[0].type == PvmDeviceType::PC5 &&
+                       non_empty_devs[0].ds_threshold == 60 &&
+                       non_empty_devs[0].ds_slope == 2);
+
+    if (can_single) {
+        PvmDeviceMap dev = non_empty_devs[0];
         int32_t ver = has_base_tables ? 5 : 2;
         uint32_t table_list_off = 48;
         uint32_t headers_off = 56;
@@ -679,7 +709,7 @@ std::vector<uint8_t> serialize_pvm_bytes(const PvmFile& file, bool force_p6m) {
 
     // Multi-device v3 / v4
     int32_t ver = has_base_tables ? 4 : 3;
-    std::vector<PvmDeviceMap> devs = file.devices;
+    std::vector<PvmDeviceMap> devs = std::move(non_empty_devs);
     push_i32(out, ver);
     out.insert(out.end(), file.sfm_mode.begin(), file.sfm_mode.end());
     push_i32(out, static_cast<int32_t>(devs.size()));
@@ -811,10 +841,18 @@ bool build_fram_map_blobs(const PvmDeviceMap& dev_in, uint32_t table_list_addr,
         out.table_data.insert(out.table_data.end(), tb.begin(), tb.end());
     }
 
-    out.notes_data.assign(256, 0);
-    if (!dev.notes.empty()) {
-        size_t n = std::min<size_t>(dev.notes[0].text.size(), 255);
-        std::memcpy(out.notes_data.data(), dev.notes[0].text.data(), n);
+    int max_pos = 1;
+    for (const auto& note : dev.notes) {
+        if (note.position >= 1 && note.position <= 8 && note.position > max_pos) {
+            max_pos = note.position;
+        }
+    }
+    out.notes_data.assign(static_cast<size_t>(max_pos) * 256u, 0);
+    for (const auto& note : dev.notes) {
+        if (note.position < 1 || note.position > 8) continue;
+        size_t dst_off = static_cast<size_t>(note.position - 1) * 256u;
+        size_t n = std::min<size_t>(note.text.size(), 256u);
+        if (n > 0) std::memcpy(out.notes_data.data() + dst_off, note.text.data(), n);
     }
     return true;
 }
