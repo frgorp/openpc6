@@ -3,37 +3,52 @@
 > [!WARNING]
 > **AI-Generated Software Disclaimer**
 >
-> This project — including the protocol reverse engineering, C++17 implementation, web UI, tests, and documentation — was generated with the assistance of an AI coding agent. It has been tested against unit tests and a software simulator, **not yet on physical Power Commander hardware**.
+> This project — including the protocol reverse engineering, C++17 implementation, FLTK 1.4 GUI, tests, and documentation — was generated with the assistance of an AI coding agent. It has been tested against unit tests and a software simulator, **not yet on physical Power Commander hardware**.
 >
 > Flashing fuel or ignition maps to a motorcycle controller carries risk of engine damage or unsafe operation. Review the code, **always back up your existing map first**, verify reads before attempting any writes, never flash while the engine is running, and use strictly at your own risk. This project is independent and unaffiliated with Dynojet Research, Inc.
 
-A fast, zero-dependency, single-binary open-source alternative to Dynojet Power Core / C3 Tuning for **Power Commander 6** (including Yamaha FZ6 `PC6-22014`) and **Power Commander V**.
+A fast, lightweight, single-binary **native FLTK 1.4** open-source alternative to Dynojet Power Core / C3 Tuning for **Power Commander 6** (including Yamaha FZ6 `PC6-22014`) and **Power Commander V**.
 
-Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0x0502`) and reads/writes standard **`.p6m`** and **`.pvm`** map files directly — no Wine, no .NET runtime, no Electron bloat.
+Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0x0502`) and reads/writes standard **`.p6m`** and **`.pvm`** map files directly — **no browser, no Electron, no .NET runtime, no Wine**.
+
+## Screenshots
+
+### 2D Fuel/Ignition Heatmap & Interactive 3D Surface Plot (with Live Engine Trace)
+![Map Editor and 3D Surface](docs/screenshots/01_map_editor.png)
+
+### Live Telemetry Gauges & Multi-Channel Strip Chart
+![Live Telemetry](docs/screenshots/02_live_telemetry.png)
+
+### Hardware Info, TPS Calibration & Feature Configuration
+![Device and Features](docs/screenshots/03_device_features.png)
+
+### USB V3 HID Wire Trace & Raw Flash/FRAM Hex Inspector
+![Wire Trace and Memory Inspector](docs/screenshots/04_wire_memory.png)
 
 ## Features
 
-- **Single self-contained binary** (~400 KB Linux, ~3 MB static Windows `.exe`) with both an interactive Studio GUI (served locally to your browser) and a full CLI.
+- **Native FLTK 1.4 single binary** (~1.4 MB Linux X11, ~2.1 MB static Windows x64 `.exe` using only built-in Windows OS DLLs) with both the desktop GUI and a full CLI.
 - **Native USB HID**: Linux `/dev/hidraw*` and Windows `hid.dll` + `setupapi.dll` built in.
 - **2D Heatmap & Interactive 3D Surface Map Editor**:
-  - Drag-select regions, keyboard navigation, direct editing, `+`/`-` nudge, `%` scaling
+  - Drag-select regions, keyboard navigation, direct inline cell editing, `-1`/`+1` nudge, `-5%`/`+5%` scaling
   - Horizontal, vertical, and **bilinear interpolation** + **3×3 Gaussian smoothing**
   - Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), TSV clipboard copy/paste (Excel & Power Core compatible), CSV export
   - **Map Compare / Diff overlay** against any baseline `.p6m`/`.pvm`
+  - Pure vector interactive 3D surface plot (drag to orbit, wheel to zoom, double-click to reset) — zero OpenGL dependency
   - Enforces PC6 EX safe bounds (`±15%` fuel, `±8°` ignition) and FRAM `0x80006800` limits before flashing
 - **Live Telemetry & Cell Tracing**:
-  - Real-time RPM, TPS %, TPS Voltage, Gear, Wideband AFR/Lambda, Injector Duty Cycle, Fuel Adjustment, Engine Temp, Battery Voltage
-  - Live engine operating point highlighted directly on both the 2D table and 3D surface
-  - Scrolling strip chart + 1-click CSV data logger
+  - Real-time RPM, TPS %, TPS Voltage, Fuel Adjustment, Wideband AFR/Lambda, Injector Duty Cycle, Gear, Engine Temp, Battery Voltage
+  - Live operating point highlighted directly on both the 2D heatmap table and 3D surface plot
+  - 24-second multi-channel strip chart + 1-click CSV data logger
 - **Device & Feature Configuration**:
-  - TPS Calibration (live voltage capture for Closed 0% and WOT 100%)
+  - TPS Calibration (live voltage readout + 1-click Closed 0% and WOT 100% capture)
   - Accelerator Pump, Quick Shifter (per-gear kill times), Launch Control, Clear Errors
-- **Built-in FZ6 `PC6-22014` Hardware Simulator** (`--sim` or `[SIM]` in device dropdown) for safe offline testing.
-- **USB V3 Wire Trace & Raw Flash/FRAM Hex Inspector**.
+- **Built-in Yamaha FZ6 `PC6-22014` Hardware Simulator** (`--sim` or `[SIM]` in the device dropdown) for safe offline testing.
+- **USB V3 Wire Trace & Raw Flash/FRAM Hex Inspector** (see [PROTOCOL.md](PROTOCOL.md)).
 
 ## Build
 
-Zero third-party dependencies — only a C++17 compiler (`g++` or `x86_64-w64-mingw32-g++`) and Python 3 (to embed `web/index.html` into the binary).
+Requires a C++17 compiler (`g++` or `x86_64-w64-mingw32-g++`), `cmake`, and `libx11-dev` on Linux. FLTK 1.4.5 is fetched and statically linked automatically.
 
 ```bash
 # Native Linux single binary -> build/openpc6
@@ -46,6 +61,14 @@ make win64
 make test
 ```
 
+Or build directly with CMake (uses `FetchContent` for FLTK `release-1.4.5`):
+
+```bash
+cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cmake -j
+ctest --test-dir build/cmake --output-on-failure
+```
+
 ## Linux USB Permissions (Non-Root)
 
 ```bash
@@ -56,13 +79,16 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ## Usage
 
 ```bash
-# Launch the tuning studio (opens browser at http://127.0.0.1:8765)
+# Launch the native FLTK 1.4 tuning studio
 ./build/openpc6
 
 # Launch pre-connected to the built-in Yamaha FZ6 PC6-22014 simulator
 ./build/openpc6 --sim
 
-# CLI commands
+# Open directly to a specific tab (map, telemetry, device, debug)
+./build/openpc6 --sim --tab telemetry
+
+# CLI commands (headless)
 ./build/openpc6 probe
 ./build/openpc6 info
 ./build/openpc6 read-map backup_fz6.p6m

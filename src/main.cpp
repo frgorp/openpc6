@@ -1,8 +1,8 @@
+#include "gui_app.hpp"
 #include "hid_transport.hpp"
 #include "pc6_protocol.hpp"
 #include "pvm_format.hpp"
 #include "usbv3.hpp"
-#include "web_server.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -15,12 +15,12 @@ using namespace openpc6;
 
 static void print_usage() {
     std::cout <<
-R"(OpenPC6 - Open-Source Dynojet Power Commander 6 / V Tuning Studio
-Single-binary cross-platform alternative to Dynojet Power Core.
+R"(OpenPC6 Studio - Open-Source Dynojet Power Commander 6 / V Tuning Suite (FLTK 1.4)
+Single-binary native desktop alternative to Dynojet Power Core (no browser required).
 
 Usage:
-  openpc6 [gui] [--port 8765] [--bind 127.0.0.1] [--sim] [--no-browser] [--map file.p6m]
-      Launch the interactive tuning studio (default command).
+  openpc6 [gui] [--sim] [--map file.p6m] [--tab map|telemetry|device|debug]
+      Launch the native FLTK 1.4 tuning studio (default command).
 
   openpc6 probe
       List connected Dynojet USB HID devices (VID 0x10B6, PC6 PID 0x05F2 / PC5 PID 0x0502).
@@ -100,133 +100,129 @@ int main(int argc, char** argv) {
         std::cout << "File: " << argv[arg_start] << " (PVM format version " << f.version << ")\n";
         for (size_t di = 0; di < f.devices.size(); ++di) {
             const auto& d = f.devices[di];
-            std::cout << "Device #" << di << ": map_type=" << d.map_type
-                      << " cyl=" << static_cast<int>(d.system_info.num_cylinders)
-                      << " ch=" << static_cast<int>(d.system_info.num_channels)
-                      << " gears=" << static_cast<int>(d.system_info.num_gears)
-                      << " DS=" << d.ds_threshold << "/" << d.ds_slope << "\n";
-            for (const auto& n : d.notes) {
-                std::cout << "  Note[pos " << n.position << "]: " << n.text << "\n";
-            }
+            std::cout << "  Device #" << di << ": MapType=" << d.map_type
+                      << " Cylinders=" << int(d.system_info.num_cylinders)
+                      << " Channels=" << int(d.system_info.num_channels)
+                      << " Gears=" << int(d.system_info.num_gears)
+                      << " Locked=" << (d.map_locked ? "yes" : "no") << "\n";
             for (size_t ti = 0; ti < d.tables.size(); ++ti) {
                 const auto& t = d.tables[ti];
-                std::cout << "  Table[" << ti << "]: " << t.display_name()
-                          << " (" << t.nx << "x" << t.ny << ", class=" << static_cast<int>(t.table_class)
-                          << ", ch_mask=0x" << std::hex << static_cast<int>(t.device_channels_mask)
-                          << ", gear_mask=0x" << static_cast<int>(t.gears_mask) << std::dec << ")\n";
+                std::cout << "    Table " << ti << ": " << t.display_name()
+                          << " (" << t.ny << "x" << t.nx << ")\n";
+            }
+            for (const auto& n : d.notes) {
+                if (!n.text.empty()) std::cout << "    Notes [Pos " << n.position << "]: " << n.text << "\n";
             }
         }
         return 0;
     }
 
-    bool use_sim = false;
-    bool clamp_limits = true;
-    int live_count = 0;
-    ServerOptions sopts;
-
-    std::vector<std::string> positional;
-    for (int i = arg_start; i < argc; ++i) {
-        std::string a = argv[i];
-        if (a == "--sim") use_sim = true;
-        else if (a == "--no-browser") sopts.open_browser = false;
-        else if (a == "--no-limit-clamp") clamp_limits = false;
-        else if (a == "--port" && i + 1 < argc) sopts.port = static_cast<uint16_t>(std::stoi(argv[++i]));
-        else if (a == "--bind" && i + 1 < argc) sopts.bind_host = argv[++i];
-        else if (a == "--map" && i + 1 < argc) sopts.initial_map_file = argv[++i];
-        else if (a == "--count" && i + 1 < argc) live_count = std::stoi(argv[++i]);
-        else if (a == "-h" || a == "--help") { print_usage(); return 0; }
-        else positional.push_back(a);
-    }
-
-    if (cmd == "gui") {
-        sopts.auto_sim = use_sim;
-        return run_studio_server(sopts);
-    }
-
-    auto sess = connect_cli(use_sim);
-    if (!sess) return 1;
-    Pc6Client client(*sess);
-    std::string err;
-
-    if (cmd == "info") {
-        DeviceSummary s;
-        if (!client.read_device_summary(s, err)) { std::cerr << "Error: " << err << "\n"; return 1; }
-        std::cout << "Board:         " << s.board_name << " (BoardID=" << s.boot.board_id << ")\n"
-                  << "Part Number:   " << s.mfg.part_number << " (MapType=" << s.mfg.map_type << ")\n"
-                  << "Serial Number: " << s.mfg.serial_number << "\n"
-                  << "Firmware:      " << s.firmware.firmware_version << " (compat=" << s.firmware.software_compatibility << ")\n"
-                  << "Bootloader:    " << s.boot.bootloader_version << " (HW rev " << s.boot.hardware_version << ")\n"
-                  << "Memory:        Flash=" << s.boot.flash_size << " B, FRAM=" << s.boot.fram_size << " B\n"
-                  << "TableListAddr: 0x" << std::hex << s.default_addrs.table_list_addr << std::dec << "\n"
-                  << "System:        " << static_cast<int>(s.sys_info.num_cylinders) << " cyl, "
-                  << static_cast<int>(s.sys_info.num_channels) << " ch, "
-                  << static_cast<int>(s.sys_info.num_gears) << " gears\n";
-        if (s.ex_cfg.present) {
-            std::cout << "PC6 EX Limits: Fuel [" << s.ex_cfg.min_fuel_change << "%, +" << s.ex_cfg.max_fuel_change
-                      << "%], Ign [" << s.ex_cfg.min_ign_change << " deg, +" << s.ex_cfg.max_ign_change << " deg]\n";
+    if (cmd == "info" || cmd == "read-map" || cmd == "write-map" || cmd == "live") {
+        bool use_sim = false;
+        bool enforce_limits = true;
+        int live_count = 20;
+        std::string file_arg;
+        for (int i = arg_start; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--sim") use_sim = true;
+            else if (a == "--no-limit-clamp") enforce_limits = false;
+            else if (a == "--count" && i + 1 < argc) live_count = std::stoi(argv[++i]);
+            else if (file_arg.empty() && a[0] != '-') file_arg = a;
         }
-        return 0;
-    }
 
-    if (cmd == "read-map") {
-        if (positional.empty()) { std::cerr << "Usage: openpc6 read-map <out.p6m> [--sim]\n"; return 1; }
-        DeviceSummary s;
-        PvmFile f;
-        if (!client.read_device_summary(s, err) || !client.read_map(s, f, err)) {
-            std::cerr << "Read failed: " << err << "\n";
+        auto session = connect_cli(use_sim);
+        if (!session) return 1;
+        Pc6Client client(*session);
+
+        DeviceSummary sum;
+        std::string err;
+        if (!client.read_device_summary(sum, err)) {
+            std::cerr << "Failed to query device: " << err << "\n";
             return 1;
         }
-        if (!save_pvm_file(positional[0], f, err)) {
-            std::cerr << "Save failed: " << err << "\n";
-            return 1;
-        }
-        std::cout << "Saved " << f.devices[0].tables.size() << " tables to " << positional[0] << "\n";
-        return 0;
-    }
 
-    if (cmd == "write-map") {
-        if (positional.empty()) { std::cerr << "Usage: openpc6 write-map <in.p6m> [--sim]\n"; return 1; }
-        PvmFile f;
-        if (!load_pvm_file(positional[0], f, err) || f.devices.empty()) {
-            std::cerr << "Load failed: " << err << "\n";
-            return 1;
+        if (cmd == "info") {
+            std::cout << "Device:      " << sum.board_name << " (BoardID=" << sum.boot.board_id
+                      << ", HW v" << sum.boot.hardware_version << ")\n"
+                      << "Part Number: " << sum.mfg.part_number << " (MapType=" << sum.mfg.map_type << ")\n"
+                      << "Serial:      " << sum.mfg.serial_number << "\n"
+                      << "GUID:        " << sum.mfg.guid_hex << "\n"
+                      << "Bootloader:  " << sum.boot.bootloader_version
+                      << " | Firmware: " << sum.firmware.firmware_version << "\n"
+                      << "Flash/FRAM:  " << (sum.boot.flash_size / 1024) << " KB / "
+                      << (sum.boot.fram_size / 1024) << " KB\n"
+                      << "EX Limits:   Fuel [" << sum.dev_cfg.max_fuel_enleanment << "%, +"
+                      << sum.dev_cfg.max_fuel_enrichment << "%] | Ign ["
+                      << sum.dev_cfg.max_ign_retard << ", +" << sum.dev_cfg.max_ign_advance << " deg]\n";
+            return 0;
         }
-        DeviceSummary s;
-        if (!client.read_device_summary(s, err)) { std::cerr << "Handshake failed: " << err << "\n"; return 1; }
-        if (!client.write_map(s, f.devices[0], clamp_limits, err)) {
-            std::cerr << "Write failed: " << err << "\n";
-            return 1;
-        }
-        std::cout << "Successfully wrote " << positional[0] << " to " << s.board_name << "!\n";
-        return 0;
-    }
 
-    if (cmd == "live") {
-        int i = 0;
-        while (live_count <= 0 || i < live_count) {
-            LiveTelemetry t;
-            if (!client.read_live_telemetry(t, err)) {
-                std::cerr << "Telemetry error: " << err << "\n";
+        if (cmd == "read-map") {
+            if (file_arg.empty()) { std::cerr << "Usage: openpc6 read-map <out.p6m|.pvm> [--sim]\n"; return 1; }
+            PvmFile f;
+            if (!client.read_map(sum, f, err)) {
+                std::cerr << "Read map failed: " << err << "\n";
                 return 1;
             }
-            std::cout << std::fixed << std::setprecision(1)
-                      << "RPM=" << std::setw(6) << t.rpm
-                      << "  TPS=" << std::setw(5) << t.tps << "% (" << std::setprecision(3) << t.tps_volts << "V)"
-                      << std::setprecision(1)
-                      << "  Gear=" << t.gear
-                      << "  AFR=" << std::setprecision(2) << t.afr0
-                      << "  Duty=" << std::setprecision(1) << t.duty_out << "%"
-                      << "  FuelAdj=" << std::showpos << t.fuel_adj << "%" << std::noshowpos
-                      << "  Temp=" << t.engine_temp << "C"
-                      << "  Bat=" << std::setprecision(2) << t.battery_volts << "V\n";
-            ++i;
-            if (live_count <= 0 || i < live_count)
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (!save_pvm_file(file_arg, f, err)) {
+                std::cerr << "Save failed: " << err << "\n";
+                return 1;
+            }
+            std::cout << "Saved live map (" << f.devices[0].tables.size() << " tables) to " << file_arg << "\n";
+            return 0;
         }
-        return 0;
+
+        if (cmd == "write-map") {
+            if (file_arg.empty()) { std::cerr << "Usage: openpc6 write-map <in.p6m|.pvm> [--sim]\n"; return 1; }
+            PvmFile f;
+            if (!load_pvm_file(file_arg, f, err) || f.devices.empty()) {
+                std::cerr << "Load failed: " << err << "\n";
+                return 1;
+            }
+            if (!client.write_map(sum, f.devices[0], enforce_limits, err)) {
+                std::cerr << "Write map failed: " << err << "\n";
+                return 1;
+            }
+            std::cout << "Flashed " << file_arg << " to " << sum.mfg.part_number << " successfully.\n";
+            return 0;
+        }
+
+        if (cmd == "live") {
+            for (int i = 0; i < live_count; ++i) {
+                LiveTelemetry t;
+                if (!client.read_live_telemetry(t, err)) {
+                    std::cerr << "Telemetry read error: " << err << "\n";
+                    return 1;
+                }
+                std::cout << std::fixed << std::setprecision(1)
+                          << "RPM=" << std::setw(6) << t.rpm
+                          << "  TPS=" << std::setw(5) << t.tps << "% (" << std::setprecision(2) << t.tps_volts << "V)"
+                          << std::setprecision(1)
+                          << "  Fuel=" << std::showpos << std::setw(5) << t.fuel_adj << "%" << std::noshowpos
+                          << "  AFR=" << std::setprecision(2) << t.afr0
+                          << std::setprecision(1)
+                          << "  Duty=" << t.duty_out << "%"
+                          << "  Gear=" << t.gear << "\n";
+                if (i + 1 < live_count) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            return 0;
+        }
     }
 
-    std::cerr << "Unknown command: " << cmd << "\n";
-    print_usage();
-    return 1;
+    // Default: launch native FLTK 1.4 GUI
+    GuiLaunchOptions opts;
+    for (int i = arg_start; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--sim") opts.auto_sim = true;
+        else if (a == "--map" && i + 1 < argc) opts.initial_map_path = argv[++i];
+        else if (a == "--tab" && i + 1 < argc) {
+            std::string t = argv[++i];
+            if (t == "map" || t == "0") opts.initial_tab = 0;
+            else if (t == "telemetry" || t == "1") opts.initial_tab = 1;
+            else if (t == "device" || t == "2") opts.initial_tab = 2;
+            else if (t == "debug" || t == "3") opts.initial_tab = 3;
+        }
+    }
+
+    return run_fltk_studio(opts);
 }

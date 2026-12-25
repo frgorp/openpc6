@@ -1,29 +1,61 @@
 CXX      ?= g++
 WIN_CXX  ?= x86_64-w64-mingw32-g++
-CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra
+CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -ffunction-sections -fdata-sections
+LDFLAGS  ?= -Wl,--gc-sections
 
-SRCS := src/hid_transport.cpp src/usbv3.cpp src/pvm_format.cpp src/pc6_protocol.cpp src/web_server.cpp src/main.cpp
 CORE_SRCS := src/hid_transport.cpp src/usbv3.cpp src/pvm_format.cpp src/pc6_protocol.cpp
+GUI_SRCS  := src/map_widgets.cpp src/telemetry_widgets.cpp src/gui_app.cpp src/main.cpp
+SRCS      := $(CORE_SRCS) $(GUI_SRCS)
+
+FLTK_SRC       ?= .deps/fltk-1.4.5
+FLTK_LINUX_DIR ?= build/fltk-linux
+FLTK_WIN64_DIR ?= build/fltk-win64
+
+FLTK_COMMON_FLAGS := -DCMAKE_BUILD_TYPE=Release \
+	-DFLTK_BUILD_TEST=OFF -DFLTK_BUILD_EXAMPLES=OFF -DFLTK_BUILD_FLUID=OFF \
+	-DFLTK_BUILD_FLTK_OPTIONS=OFF -DFLTK_BUILD_GL=OFF -DFLTK_BUILD_FORMS=OFF \
+	-DFLTK_OPTION_PRINT_SUPPORT=OFF -DFLTK_OPTION_SVG=OFF \
+	-DFLTK_USE_SYSTEM_LIBPNG=OFF -DFLTK_USE_SYSTEM_LIBJPEG=OFF -DFLTK_USE_SYSTEM_ZLIB=OFF
 
 .PHONY: all linux win64 test clean
 
 all: linux
 
-src/ui_bundle.hpp: web/index.html
-	python3 -c 'import pathlib; h=pathlib.Path("web/index.html").read_text(encoding="utf-8"); pathlib.Path("src/ui_bundle.hpp").write_text("#pragma once\nnamespace openpc6 {\ninline constexpr const char* kStudioIndexHtml = R\"OPENPC6_HTML(" + h + ")OPENPC6_HTML\";\n}\n", encoding="utf-8")'
+$(FLTK_LINUX_DIR)/lib/libfltk.a:
+	@if [ ! -d "$(FLTK_SRC)" ]; then \
+		echo "Fetching FLTK 1.4.5 into $(FLTK_SRC)..."; \
+		git clone --depth 1 --branch release-1.4.5 https://github.com/fltk/fltk.git "$(FLTK_SRC)"; \
+	fi
+	cmake -S "$(FLTK_SRC)" -B "$(FLTK_LINUX_DIR)" $(FLTK_COMMON_FLAGS) \
+		-DFLTK_BACKEND_WAYLAND=OFF -DFLTK_USE_XFT=OFF -DFLTK_USE_PANGO=OFF \
+		-DFLTK_USE_XCURSOR=OFF -DFLTK_USE_XFIXES=OFF -DFLTK_USE_XINERAMA=OFF -DFLTK_USE_XRENDER=OFF
+	cmake --build "$(FLTK_LINUX_DIR)" --target fltk -j$$(nproc)
+
+$(FLTK_WIN64_DIR)/lib/libfltk.a:
+	@if [ ! -d "$(FLTK_SRC)" ]; then \
+		echo "Fetching FLTK 1.4.5 into $(FLTK_SRC)..."; \
+		git clone --depth 1 --branch release-1.4.5 https://github.com/fltk/fltk.git "$(FLTK_SRC)"; \
+	fi
+	cmake -S "$(FLTK_SRC)" -B "$(FLTK_WIN64_DIR)" -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake $(FLTK_COMMON_FLAGS)
+	cmake --build "$(FLTK_WIN64_DIR)" --target fltk -j$$(nproc)
 
 linux: build/openpc6
 
-build/openpc6: $(SRCS) src/ui_bundle.hpp
+build/openpc6: $(SRCS) $(FLTK_LINUX_DIR)/lib/libfltk.a
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) -Isrc $(SRCS) -pthread -o build/openpc6
+	$(CXX) $(CXXFLAGS) -Isrc -I$(FLTK_SRC) -I$(FLTK_LINUX_DIR) $(SRCS) \
+		$(FLTK_LINUX_DIR)/lib/libfltk.a -lX11 -lm -ldl -pthread $(LDFLAGS) -s -o build/openpc6
 	@ls -lh build/openpc6
 
 win64: build/openpc6.exe
 
-build/openpc6.exe: $(SRCS) src/ui_bundle.hpp
+build/openpc6.exe: $(SRCS) $(FLTK_WIN64_DIR)/lib/libfltk.a
 	@mkdir -p build
-	$(WIN_CXX) $(CXXFLAGS) -Isrc $(SRCS) -static -static-libgcc -static-libstdc++ -lws2_32 -lhid -lsetupapi -lshell32 -o build/openpc6.exe
+	$(WIN_CXX) $(CXXFLAGS) -DNOMINMAX -Isrc -I$(FLTK_SRC) -I$(FLTK_WIN64_DIR) $(SRCS) \
+		$(FLTK_WIN64_DIR)/lib/libfltk.a \
+		-static -static-libgcc -static-libstdc++ \
+		-lhid -lsetupapi -lcomctl32 -lole32 -luuid -lgdi32 -lgdiplus -lcomdlg32 -lwinspool -lshell32 -lws2_32 \
+		$(LDFLAGS) -s -o build/openpc6.exe
 	@ls -lh build/openpc6.exe
 
 test: build/test_protocol
@@ -34,4 +66,4 @@ build/test_protocol: tests/test_protocol.cpp $(CORE_SRCS)
 	$(CXX) $(CXXFLAGS) -Isrc tests/test_protocol.cpp $(CORE_SRCS) -pthread -o build/test_protocol
 
 clean:
-	rm -rf build src/ui_bundle.hpp
+	rm -rf build/openpc6 build/openpc6.exe build/test_protocol

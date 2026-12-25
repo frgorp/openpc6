@@ -1,5 +1,6 @@
-# Build outputs
+# Build outputs & fetched deps
 build/
+.deps/
 src/ui_bundle.hpp
 
 # CMake / IDE / OS files
