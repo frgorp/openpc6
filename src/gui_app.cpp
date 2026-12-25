@@ -151,7 +151,7 @@ private:
     PvmFile compare_map_;
     bool has_compare_map_ = false;
     bool show_diff_ = false;
-    bool enforce_limits_ = true;
+    bool enforce_limits_ = false;
 
     std::vector<std::vector<float>> undo_stack_;
     std::vector<std::vector<float>> redo_stack_;
@@ -430,8 +430,8 @@ private:
         }, this);
         bx2 += 94;
 
-        chk_limits_ = new Fl_Check_Button(bx2, Y + 41, 148, 24, "PC6 EX Safe Limits");
-        chk_limits_->value(1);
+        chk_limits_ = new Fl_Check_Button(bx2, Y + 41, 174, 24, "Clamp EX (+-15% / +-8)");
+        chk_limits_->value(0);
         chk_limits_->labelcolor(kAccentAmber);
         chk_limits_->labelsize(11);
         chk_limits_->callback([](Fl_Widget*, void* u) {
@@ -439,7 +439,7 @@ private:
             self->enforce_limits_ = (self->chk_limits_->value() != 0);
             self->map_table_->set_limits(self->enforce_limits_);
         }, this);
-        bx2 += 154;
+        bx2 += 182;
 
         auto* lbl_notes = new Fl_Box(bx2, Y + 41, 44, 24, "Notes:");
         lbl_notes->labelcolor(kTextMuted);
@@ -1289,7 +1289,7 @@ private:
             if (is_ign) return std::max(dev.max_ign_retard, std::min(dev.max_ign_advance, v));
             return std::max(dev.max_fuel_enleanment, std::min(dev.max_fuel_enrichment, v));
         }
-        return is_ign ? std::max(-20.0f, std::min(20.0f, v)) : std::max(-100.0f, std::min(250.0f, v));
+        return is_ign ? std::max(-25.0f, std::min(25.0f, v)) : std::max(-100.0f, std::min(250.0f, v));
     }
 
     void apply_selection_op(OpKind kind, float param = 0.0f) {

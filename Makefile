@@ -53,7 +53,7 @@ build/openpc6.exe: $(SRCS) $(FLTK_WIN64_DIR)/lib/libfltk.a
 	@mkdir -p build
 	$(WIN_CXX) $(CXXFLAGS) -DNOMINMAX -Isrc -I$(FLTK_SRC) -I$(FLTK_WIN64_DIR) $(SRCS) \
 		$(FLTK_WIN64_DIR)/lib/libfltk.a \
-		-static -static-libgcc -static-libstdc++ \
+		-static -static-libgcc -static-libstdc++ -mwindows \
 		-lhid -lsetupapi -lcomctl32 -lole32 -luuid -lgdi32 -lgdiplus -lcomdlg32 -lwinspool -lshell32 -lws2_32 \
 		$(LDFLAGS) -s -o build/openpc6.exe
 	@ls -lh build/openpc6.exe

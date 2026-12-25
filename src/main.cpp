@@ -5,11 +5,26 @@
 #include "usbv3.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <string>
 #include <thread>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+static void attach_parent_console_if_needed() {
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        FILE* f = nullptr;
+        freopen_s(&f, "CONOUT$", "w", stdout);
+        freopen_s(&f, "CONOUT$", "w", stderr);
+    }
+}
+#endif
 
 using namespace openpc6;
 
@@ -31,8 +46,8 @@ Usage:
   openpc6 read-map <out.p6m|.pvm> [--sim]
       Read the live map from the connected Power Commander and save to disk.
 
-  openpc6 write-map <in.p6m|.pvm> [--sim] [--no-limit-clamp]
-      Write a .p6m/.pvm map to the connected Power Commander FRAM.
+  openpc6 write-map <in.p6m|.pvm> [--sim] [--ex-limits]
+      Write a .p6m/.pvm map to the connected Power Commander FRAM (pass --ex-limits to clamp to +-15% / +-8 deg).
 
   openpc6 inspect <file.p6m|.pvm>
       Inspect headers, axes, tables, and notes of a local .p6m or .pvm map file.
@@ -70,8 +85,18 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "help" || cmd == "-h" || cmd == "--help") {
+#ifdef _WIN32
+        attach_parent_console_if_needed();
+#endif
         print_usage();
         return 0;
+    }
+
+    if (cmd == "probe" || cmd == "inspect" || cmd == "info" ||
+        cmd == "read-map" || cmd == "write-map" || cmd == "live") {
+#ifdef _WIN32
+        attach_parent_console_if_needed();
+#endif
     }
 
     if (cmd == "probe") {
@@ -119,12 +144,13 @@ int main(int argc, char** argv) {
 
     if (cmd == "info" || cmd == "read-map" || cmd == "write-map" || cmd == "live") {
         bool use_sim = false;
-        bool enforce_limits = true;
+        bool enforce_limits = false;
         int live_count = 20;
         std::string file_arg;
         for (int i = arg_start; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--sim") use_sim = true;
+            else if (a == "--ex-limits") enforce_limits = true;
             else if (a == "--no-limit-clamp") enforce_limits = false;
             else if (a == "--count" && i + 1 < argc) live_count = std::stoi(argv[++i]);
             else if (file_arg.empty() && a[0] != '-') file_arg = a;

@@ -35,7 +35,7 @@ Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0
   - Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), TSV clipboard copy/paste (Excel & Power Core compatible), CSV export
   - **Map Compare / Diff overlay** against any baseline `.p6m`/`.pvm`
   - Pure vector interactive 3D surface plot (drag to orbit, wheel to zoom, double-click to reset) — zero OpenGL dependency
-  - Enforces PC6 EX safe bounds (`±15%` fuel, `±8°` ignition) and FRAM `0x80006800` limits before flashing
+  - Supports full DS8 fuel range (`-100%` to `+250%`) and ignition (`-25°` to `+25°`) by default, with an optional **Clamp EX (`±15%` / `±8°`)** toggle and automatic FRAM `0x80006800` bounds checking before flashing
 - **Live Telemetry & Cell Tracing**:
   - Real-time RPM, TPS %, TPS Voltage, Fuel Adjustment, Wideband AFR/Lambda, Injector Duty Cycle, Gear, Engine Temp, Battery Voltage
   - Live operating point highlighted directly on both the 2D heatmap table and 3D surface plot
@@ -99,4 +99,4 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 ## Safety Notice
 
-Always back up your existing map (`openpc6 read-map backup.p6m`) before flashing changes to your motorcycle. Leave **PC6 EX Safe Limits** enabled unless you intentionally know your unit's limits. Never flash while the engine is running.
+Always back up your existing map (`openpc6 read-map backup.p6m`) before flashing changes to your motorcycle. Note that while OpenPC6 lets you edit the full DS8 fuel (`-100%` to `+250%`) and ignition (`-25°` to `+25°`) ranges (with an optional **Clamp EX** checkbox), EPA/EX Power Commander 6 firmware may still enforce `±15%` fuel / `±8°` ignition limits internally on the hardware. Never flash while the engine is running.

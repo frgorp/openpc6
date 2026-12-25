@@ -124,7 +124,7 @@ float MapTableWidget::clamp_value(float v) const {
         }
         return std::max(dev_->max_fuel_enleanment, std::min(dev_->max_fuel_enrichment, v));
     }
-    return is_ign ? std::max(-20.0f, std::min(20.0f, v)) : std::max(-100.0f, std::min(250.0f, v));
+    return is_ign ? std::max(-25.0f, std::min(25.0f, v)) : std::max(-100.0f, std::min(250.0f, v));
 }
 
 float MapTableWidget::table_max_abs() const {

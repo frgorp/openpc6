@@ -52,7 +52,7 @@ private:
     size_t table_idx_ = 0;
     const PvmDeviceMap* cmp_dev_ = nullptr;
     bool show_diff_ = false;
-    bool enforce_limits_ = true;
+    bool enforce_limits_ = false;
 
     bool live_active_ = false;
     float live_rpm_ = 0.0f;
