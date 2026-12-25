@@ -1,0 +1,251 @@
+#pragma once
+#include "pvm_format.hpp"
+#include "usbv3.hpp"
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace openpc6 {
+
+// Exact Dynojet MainUsbCommand opcodes (verified from DJ.Devices.PC5.dll).
+enum class MainUsbCommand : uint16_t {
+    ReadFram         = 0x0003,
+    WriteFram        = 0x0004,
+    GetChannelStatus = 0x0005,
+    ReadFlash        = 0x0006,
+    SetStreamCfg     = 0x000B,
+    StartStream      = 0x000C,
+    SuspendStream    = 0x000D,
+    GetStreamCfg     = 0x000E,
+    GetStreamIdList  = 0x000F,
+    Stream0          = 0x0010,
+    Stream1          = 0x0011,
+    RunBoot          = 0x0027,
+    GetErrorStatus   = 0x00E8,
+    GetBootInfo      = 0x00EA,
+    GetFirmwareInfo  = 0x00EB,
+    UpdateDevice     = 0x5000,
+    ClearErrors      = 0x5001,
+    EnterEditMode    = 0x5002,
+    ExitEditMode     = 0x5003,
+};
+
+struct SystemBootInfo {
+    uint32_t board_id = 0; // 61 (0x3D) = PC6, 1 = PC5
+    uint32_t hardware_version = 0;
+    std::string bootloader_version;
+    uint32_t flash_size = 0;
+    uint32_t fram_size = 0;
+    uint32_t config_address = 0;
+    uint32_t main_app_start = 0;
+    uint32_t main_app_end = 0;
+};
+
+struct FirmwareInfo {
+    std::string firmware_version;
+    int32_t software_compatibility = 0;
+};
+
+struct ManufacturingInfo {
+    std::string part_number;   // e.g., "PC6-22014"
+    int32_t map_type = 0;      // e.g., 22014
+    std::string guid_hex;
+    std::string serial_number;
+};
+
+struct DefaultAddressTable {
+    uint32_t size = 24;
+    uint32_t table_list_addr = 0;
+    uint32_t exempt_table_list_addr = 0;
+    uint32_t fram_addr_table_addr = 0;
+    uint32_t rw_flash_addr_table_addr = 0;
+    uint32_t ro_flash_addr_table_addr = 0;
+};
+
+struct FramAddressTable {
+    uint32_t size = 68;
+    uint32_t feature_addr_table = 0;
+    uint32_t tps_config = 0;
+    uint32_t speed_gear_config = 0;
+    uint32_t j1850_config = 0;
+    uint32_t engine_temp_config = 0;
+    uint32_t pressure_config = 0;
+    uint32_t system_voltage_config = 0;
+    uint32_t wideband_config = 0;
+    uint32_t o2_config = 0;
+    uint32_t trim_pot_config = 0;
+    uint32_t pw_tuning_config = 0;
+    uint32_t network_config = 0;
+    uint32_t can_rx_config = 0;
+    uint32_t can_tx_config = 0;
+    uint32_t multi_map_config = 0;
+    uint32_t global_trim_config = 0;
+};
+
+struct FeatureAddressTable {
+    uint32_t size = 44;
+    uint32_t flags = 0;
+    uint32_t map_switch = 0;
+    uint32_t quick_shifter = 0;
+    uint32_t rev_limiter = 0;
+    uint32_t rev_xtend = 0;
+    uint32_t start_fuel = 0;
+    uint32_t accel_pump = 0;
+    uint32_t auto_tune = 0;
+    uint32_t launch_control = 0;
+    uint32_t speed_limiter = 0;
+};
+
+struct DeviceConfig {
+    uint8_t rpm_source = 0;
+    uint8_t default_map_position = 1;
+    uint8_t dual_slope_threshold = 60;
+    uint8_t dual_slope_step_size = 2;
+    float max_fuel_enrichment = 15.0f;
+    float max_fuel_enleanment = -15.0f;
+    float max_ign_advance = 8.0f;
+    float max_ign_retard = -8.0f;
+};
+
+struct ExConfig {
+    bool present = false;
+    float min_tps = 0.0f;
+    float max_tps = 100.0f;
+    uint32_t min_rpm = 0;
+    uint32_t max_rpm = 16000;
+    uint16_t flags = 0;
+    int32_t max_fuel_change = 15;
+    int32_t min_fuel_change = -15;
+    int32_t max_ign_change = 8;
+    int32_t min_ign_change = -8;
+};
+
+struct TpsConfig {
+    bool present = false;
+    uint32_t address = 0;
+    uint32_t size = 52;
+    uint8_t mode = 0;
+    uint8_t analog_channel = 0;
+    uint16_t sample_interval = 10;
+    uint8_t average_count = 4;
+    uint16_t roc_interval = 50;
+    uint8_t num_translations = 2;
+    std::array<uint16_t, 10> voltages_mv{}; // raw ticks/mV
+    std::array<uint16_t, 10> tps_x10{};     // TPS % * 10
+};
+
+struct AccelPumpConfig {
+    bool present = false;
+    uint32_t address = 0;
+    uint32_t size = 10;
+    uint8_t mode = 0;        // 0=Disabled, 1=Enabled
+    float roc_trigger = 0.0f;// %/sec (stored as int16 * 10)
+    uint16_t duration = 0;   // engine revolutions
+    int8_t adjustment = 0;   // fuel %
+};
+
+struct QuickShiftConfig {
+    bool present = false;
+    uint32_t address = 0;
+    uint32_t size = 35;
+    uint8_t input_channel = 0;
+    uint8_t trigger_edge = 0;
+    uint8_t mode = 0;
+    uint16_t min_rpm = 3000;
+    uint16_t filter_time = 20;
+    std::array<float, 5> kill_times_ms{65, 60, 55, 50, 50};
+    std::array<uint8_t, 4> channel_modes{0, 0, 0, 0};
+};
+
+struct LaunchControlConfig {
+    bool present = false;
+    uint32_t address = 0;
+    uint32_t size = 33;
+    uint16_t rpm = 6500;
+    std::array<bool, 4> ch_enabled{false, false, false, false};
+    std::array<uint16_t, 4> ch_rpm_offset{0, 0, 0, 0};
+    uint8_t enable_map_pos = 0;
+    uint8_t arm_mode = 0;
+    uint8_t can_mode = 0;
+    float activate_timer_s = 0.0f;
+};
+
+struct DeviceSummary {
+    SystemBootInfo boot;
+    FirmwareInfo firmware;
+    ManufacturingInfo mfg;
+    DefaultAddressTable default_addrs;
+    FramAddressTable fram_addrs;
+    FeatureAddressTable feature_addrs;
+    PvmSystemInfo sys_info;
+    DeviceConfig dev_cfg;
+    ExConfig ex_cfg;
+    TpsConfig tps_cfg;
+    AccelPumpConfig accel_pump;
+    QuickShiftConfig quick_shift;
+    LaunchControlConfig launch_ctrl;
+    std::string board_name;
+};
+
+struct LiveTelemetry {
+    float rpm = 0.0f;
+    float tps = 0.0f;
+    float tps_volts = 0.0f;
+    float speed = 0.0f;
+    int gear = 0;
+    int map_position = 1;
+    float duty_in = 0.0f;
+    float duty_out = 0.0f;
+    float fuel_adj = 0.0f;
+    float engine_temp = 0.0f;
+    float battery_volts = 0.0f;
+    float afr0 = 0.0f;
+    float lambda0 = 0.0f;
+    float target_afr0 = 0.0f;
+    float cpu_load = 0.0f;
+    int error_count = 0;
+};
+
+struct ChannelReading {
+    uint8_t id = 0;
+    float value = 0.0f;
+};
+
+std::string board_name_from_id(uint32_t board_id);
+uint8_t channel_value_type(uint8_t ch_id);
+int channel_value_precision(uint8_t ch_id);
+int channel_value_size(uint8_t ch_id);
+
+class Pc6Client {
+public:
+    explicit Pc6Client(UsbV3Session& session) : session_(session) {}
+
+    bool get_boot_info(SystemBootInfo& out, std::string& err);
+    bool get_firmware_info(FirmwareInfo& out, std::string& err);
+    bool read_memory(uint32_t addr, size_t len, std::vector<uint8_t>& out, std::string& err);
+    bool write_fram(uint32_t addr, const std::vector<uint8_t>& data, std::string& err);
+
+    bool enter_edit_mode(std::string& err);
+    bool exit_edit_mode(std::string& err);
+    bool update_device(std::string& err);
+    bool get_error_status(std::vector<uint8_t>& raw_errors, std::string& err);
+    bool clear_errors(std::string& err);
+
+    bool read_device_summary(DeviceSummary& out, std::string& err);
+    bool read_map(const DeviceSummary& summary, PvmFile& out, std::string& err);
+    bool write_map(const DeviceSummary& summary, const PvmDeviceMap& map, bool enforce_pc6_limits, std::string& err);
+
+    bool read_channels(const std::vector<uint8_t>& ids, std::vector<ChannelReading>& out, std::string& err);
+    bool read_live_telemetry(LiveTelemetry& out, std::string& err);
+
+    bool write_tps_calibration(const TpsConfig& cfg, std::string& err);
+    bool write_accel_pump(const AccelPumpConfig& cfg, std::string& err);
+    bool write_quick_shift(const QuickShiftConfig& cfg, std::string& err);
+    bool write_launch_control(const LaunchControlConfig& cfg, std::string& err);
+
+private:
+    UsbV3Session& session_;
+};
+
+} // namespace openpc6

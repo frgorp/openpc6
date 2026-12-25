@@ -1,0 +1,158 @@
+#include "hid_transport.hpp"
+#include "pc6_protocol.hpp"
+#include "pvm_format.hpp"
+#include "usbv3.hpp"
+
+#include <cassert>
+#include <cmath>
+#include <iostream>
+
+using namespace openpc6;
+
+static void test_usbv3_framing() {
+    UsbV3Message m;
+    m.route = 0x12345678;
+    m.command = 0x0004;
+    m.data.resize(200);
+    for (size_t i = 0; i < m.data.size(); ++i) m.data[i] = static_cast<uint8_t>(i & 0xFF);
+
+    auto reports = UsbV3Session::encode_message(m);
+    // 56 + 60 + 60 + 24 = 200 -> 4 reports
+    assert(reports.size() == 4);
+    assert(reports[0][0] == 0x78 && reports[0][3] == 0x12);
+    assert(reports[0][4] == 0x04 && reports[0][5] == 0x00);
+    // length = 4 + 200 = 204 = 0x00CC
+    assert(reports[0][6] == 0xCC && reports[0][7] == 0x00);
+    assert(reports[0][8] == 0x00 && reports[0][63] == 55);
+    assert(reports[1][4] == 56 && reports[1][63] == 115);
+    assert(reports[2][4] == 116 && reports[2][63] == 175);
+    assert(reports[3][4] == 176 && reports[3][27] == 199);
+    std::cout << "[PASS] test_usbv3_framing\n";
+}
+
+static void test_ds8_codec() {
+    for (int v = -100; v <= 60; ++v) {
+        uint8_t b = encode_ds8(static_cast<float>(v), 0, 60, 2);
+        float back = decode_ds8(b, 0, 60, 2);
+        assert(std::fabs(back - static_cast<float>(v)) < 0.01f);
+    }
+    // Dual-slope above 60 (step size 2)
+    for (int v = 62; v <= 200; v += 2) {
+        uint8_t b = encode_ds8(static_cast<float>(v), 0, 60, 2);
+        float back = decode_ds8(b, 0, 60, 2);
+        assert(std::fabs(back - static_cast<float>(v)) < 0.01f);
+    }
+    std::cout << "[PASS] test_ds8_codec\n";
+}
+
+static void test_p6m_pvm_roundtrip() {
+    PvmFile orig = create_fz6_default_map();
+
+    // Test v5 (.p6m) round-trip
+    auto bytes5 = serialize_pvm_bytes(orig, true);
+    PvmFile parsed5;
+    std::string err;
+    assert(parse_pvm_bytes(bytes5, parsed5, err));
+    assert(parsed5.version == 5);
+    assert(parsed5.devices.size() == 1);
+    assert(parsed5.devices[0].map_type == 22014);
+    assert(parsed5.devices[0].tables.size() == orig.devices[0].tables.size());
+    assert(parsed5.devices[0].tables[0].values == orig.devices[0].tables[0].values);
+    assert(parsed5.devices[0].tables[1].values == orig.devices[0].tables[1].values);
+    assert(!parsed5.devices[0].notes.empty() && parsed5.devices[0].notes[0].text == orig.devices[0].notes[0].text);
+
+    // Test v2 (.pvm) round-trip
+    auto bytes2 = serialize_pvm_bytes(orig, false);
+    PvmFile parsed2;
+    assert(parse_pvm_bytes(bytes2, parsed2, err));
+    assert(parsed2.version == 2);
+    assert(parsed2.devices[0].tables[0].values == orig.devices[0].tables[0].values);
+
+    // Test CSV export/import round-trip
+    std::string csv = export_table_csv(parsed5.devices[0], 0);
+    PvmDeviceMap copy_dev = parsed5.devices[0];
+    std::fill(copy_dev.tables[0].values.begin(), copy_dev.tables[0].values.end(), -99.0f);
+    assert(import_table_csv(copy_dev, 0, csv, err));
+    assert(copy_dev.tables[0].values == parsed5.devices[0].tables[0].values);
+
+    std::cout << "[PASS] test_p6m_pvm_roundtrip\n";
+}
+
+static void test_simulator_end_to_end() {
+    UsbV3Session sess(create_fz6_simulator());
+    Pc6Client client(sess);
+    std::string err;
+
+    DeviceSummary sum;
+    assert(client.read_device_summary(sum, err));
+    assert(sum.boot.board_id == 61); // BoardID::PC6
+    assert(sum.mfg.part_number == "PC6-22014");
+    assert(sum.mfg.map_type == 22014);
+    assert(sum.ex_cfg.present);
+    assert(sum.ex_cfg.max_fuel_change == 15 && sum.ex_cfg.min_fuel_change == -15);
+    assert(sum.ex_cfg.max_ign_change == 8 && sum.ex_cfg.min_ign_change == -8);
+
+    // Read live map from FRAM
+    PvmFile map;
+    assert(client.read_map(sum, map, err));
+    assert(map.devices.size() == 1);
+    assert(map.devices[0].tables.size() == 2);
+
+    // Edit fuel cell (0, 0) to +25 (should clamp to +15 with enforce_pc6_limits=true)
+    // Edit fuel cell (1, 1) to -7
+    map.devices[0].tables[0].values[0] = 25.0f;
+    map.devices[0].tables[0].values[1 * map.devices[0].tables[0].nx + 1] = -7.0f;
+    map.devices[0].notes[0].text = "FZ6 Custom Dyno Run #4";
+    assert(client.write_map(sum, map.devices[0], true, err));
+
+    // Re-read from FRAM and verify exact persistence & clamp
+    PvmFile map2;
+    assert(client.read_map(sum, map2, err));
+    assert(std::fabs(map2.devices[0].tables[0].values[0] - 15.0f) < 0.01f);
+    assert(std::fabs(map2.devices[0].tables[0].values[1 * map2.devices[0].tables[0].nx + 1] - (-7.0f)) < 0.01f);
+    assert(map2.devices[0].notes[0].text == "FZ6 Custom Dyno Run #4");
+
+    // Live telemetry
+    LiveTelemetry t;
+    assert(client.read_live_telemetry(t, err));
+    assert(t.rpm >= 1000.0f && t.rpm <= 15000.0f);
+    assert(t.tps >= 0.0f && t.tps <= 100.0f);
+    assert(t.battery_volts > 10.0f && t.battery_volts < 16.0f);
+
+    // Config writes (TPS, AccelPump, QuickShift, LaunchControl)
+    TpsConfig tps = sum.tps_cfg;
+    tps.voltages_mv[0] = 740;
+    tps.voltages_mv[1] = 4280;
+    assert(client.write_tps_calibration(tps, err));
+
+    AccelPumpConfig ap = sum.accel_pump;
+    ap.mode = 1; ap.roc_trigger = 75.5f; ap.duration = 20; ap.adjustment = 7;
+    assert(client.write_accel_pump(ap, err));
+
+    QuickShiftConfig qs = sum.quick_shift;
+    qs.mode = 2; qs.min_rpm = 4500; qs.kill_times_ms[0] = 62.0f;
+    assert(client.write_quick_shift(qs, err));
+
+    LaunchControlConfig lc = sum.launch_ctrl;
+    lc.rpm = 7200; lc.arm_mode = 1; lc.activate_timer_s = 1.5f;
+    assert(client.write_launch_control(lc, err));
+
+    // Re-read summary to verify FRAM writes persisted
+    DeviceSummary sum2;
+    assert(client.read_device_summary(sum2, err));
+    assert(sum2.tps_cfg.voltages_mv[0] == 740 && sum2.tps_cfg.voltages_mv[1] == 4280);
+    assert(sum2.accel_pump.mode == 1 && std::fabs(sum2.accel_pump.roc_trigger - 75.5f) < 0.05f && sum2.accel_pump.adjustment == 7);
+    assert(sum2.quick_shift.mode == 2 && sum2.quick_shift.min_rpm == 4500 && std::fabs(sum2.quick_shift.kill_times_ms[0] - 62.0f) < 0.05f);
+    assert(sum2.launch_ctrl.rpm == 7200 && sum2.launch_ctrl.arm_mode == 1);
+
+    std::cout << "[PASS] test_simulator_end_to_end\n";
+}
+
+int main() {
+    test_usbv3_framing();
+    test_ds8_codec();
+    test_p6m_pvm_roundtrip();
+    test_simulator_end_to_end();
+    std::cout << "All OpenPC6 protocol and file format tests passed!\n";
+    return 0;
+}

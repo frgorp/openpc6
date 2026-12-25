@@ -1,0 +1,13 @@
+# Build outputs
+build/
+src/ui_bundle.hpp
+
+# CMake / IDE / OS files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+*.o
+*.exe
+.DS_Store
+*.swp
+*~
