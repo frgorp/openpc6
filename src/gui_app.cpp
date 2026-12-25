@@ -695,26 +695,38 @@ private:
         // ---- Card 2: Accelerator Pump ----
         {
             auto* g = make_card(c2x, r1y, fw, fh, "Accelerator Pump (Transient Enrichment)");
-            chk_ap_en_ = new Fl_Check_Button(c2x + 14, r1y + 36, 180, 24, "Enable Accelerator Pump");
+            chk_ap_en_ = new Fl_Check_Button(c2x + 14, r1y + 36, 200, 24, "Enable Accelerator Pump");
+            chk_ap_en_->value(1);
             chk_ap_en_->labelcolor(kTextPrimary);
             chk_ap_en_->labelsize(11);
 
-            inp_ap_roc_ = new Fl_Input(c2x + 165, r1y + 68, 90, 24, "Trigger Rate (%/s):");
+            inp_ap_roc_ = new Fl_Input(c2x + 165, r1y + 68, 90, 24, "Trigger Sensitivity:");
             style_input(inp_ap_roc_);
-            inp_ap_roc_->value("75.0");
+            inp_ap_roc_->value("50.0");
 
             inp_ap_fuel_ = new Fl_Input(c2x + 165, r1y + 100, 90, 24, "Fuel Enrichment (%):");
             style_input(inp_ap_fuel_);
-            inp_ap_fuel_->value("8");
+            inp_ap_fuel_->value("15");
 
             inp_ap_dur_ = new Fl_Input(c2x + 165, r1y + 132, 90, 24, "Duration (Revs):");
             style_input(inp_ap_dur_);
-            inp_ap_dur_->value("15");
+            inp_ap_dur_->value("20");
 
-            auto* btn_save_ap = new Fl_Button(c2x + 12, r1y + fh - 36, 180, 26, "Write Accel Pump");
+            auto* btn_save_ap = new Fl_Button(c2x + 12, r1y + fh - 36, 155, 26, "Write Accel Pump");
             style_button(btn_save_ap, rgb(37, 74, 128));
             btn_save_ap->callback([](Fl_Widget*, void* u) {
                 static_cast<StudioWindow*>(u)->write_accel_pump_cfg();
+            }, this);
+
+            auto* btn_preset_ap = new Fl_Button(c2x + 175, r1y + fh - 36, 195, 26, "FZ6 Smooth Preset");
+            style_button(btn_preset_ap, rgb(30, 74, 52));
+            btn_preset_ap->callback([](Fl_Widget*, void* u) {
+                auto* self = static_cast<StudioWindow*>(u);
+                self->chk_ap_en_->value(1);
+                self->inp_ap_roc_->value("50.0");
+                self->inp_ap_fuel_->value("15");
+                self->inp_ap_dur_->value("20");
+                self->set_status("Loaded FZ6 smooth-throttle Accel Pump preset (Trigger 50, +15% fuel, 20 revs). Click Write Accel Pump to flash.");
             }, this);
             g->end();
         }

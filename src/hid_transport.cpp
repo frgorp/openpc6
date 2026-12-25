@@ -466,7 +466,7 @@ public:
 
         // FeatureAddressTable @ 0x6900
         wr_le32(&fram_[0x6900], 44);
-        wr_le32(&fram_[0x6904], 0x00000000u); // feature flags (all disabled initially)
+        wr_le32(&fram_[0x6904], kFeatureAccelPump); // AccelPump enabled by default for FZ6 smooth tip-in
         wr_le32(&fram_[0x690C], 0x80006B00u); // QuickShift
         wr_le32(&fram_[0x691C], 0x80006A80u); // AccelPump
         wr_le32(&fram_[0x6924], 0x80006B80u); // LaunchControl
@@ -484,12 +484,12 @@ public:
         wr_le16(&fram_[0x6A20], 0);     // 0.0%
         wr_le16(&fram_[0x6A22], 1000);  // 100.0%
 
-        // AccelPump @ 0x6A80 (10B)
+        // AccelPump @ 0x6A80 (10B) - FZ6 smooth-throttle baseline (Trigger 50.0, 20 revs, +15% fuel)
         wr_le32(&fram_[0x6A80], 10);
-        fram_[0x6A84] = 0; // Disabled
-        wr_le16(&fram_[0x6A85], 850); // 85.0 %/s
-        wr_le16(&fram_[0x6A87], 15);  // 15 revs
-        fram_[0x6A89] = 5;            // +5%
+        fram_[0x6A84] = 0;            // AccelPumpMode::Simple
+        wr_le16(&fram_[0x6A85], 500); // 50.0 trigger sensitivity
+        wr_le16(&fram_[0x6A87], 20);  // 20 engine revolutions
+        fram_[0x6A89] = 15;           // +15% fuel enrichment
 
         // QuickShift @ 0x6B00 (35B)
         wr_le32(&fram_[0x6B00], 35);
