@@ -98,7 +98,7 @@ public:
         color(kBgWindow);
         size_range(960, 640);
 
-        current_map_ = create_fz6_default_map();
+        current_map_ = load_local_default_or_starter();
         if (!opts.initial_map_path.empty()) {
             PvmFile loaded;
             std::string err;
@@ -1473,8 +1473,8 @@ private:
 
     void open_map_dialog() {
         Fl_Native_File_Chooser fc(Fl_Native_File_Chooser::BROWSE_FILE);
-        fc.title("Open Power Commander Map (.p6m / .pvm)");
-        fc.filter("Power Commander Maps\t*.{p6m,pvm}");
+        fc.title("Open Power Commander Map (.p6m / .pvm / .djm)");
+        fc.filter("Power Commander Maps\t*.{p6m,pvm,djm}");
         if (fc.show() != 0) return;
 
         PvmFile loaded;
@@ -1491,6 +1491,22 @@ private:
         modified_ = false;
         sync_map_views();
         set_status("Opened " + current_file_path_);
+    }
+
+    static PvmFile load_local_default_or_starter() {
+        static const char* kCandidates[] = {
+            "default.p6m", "default.djm", "default.pvm",
+            "M410-001.p6m", "M410-001.djm",
+            "../M410-001.djm", "../default.p6m"
+        };
+        for (const char* path : kCandidates) {
+            PvmFile f;
+            std::string err;
+            if (load_pvm_file(path, f, err) && !f.devices.empty()) {
+                return f;
+            }
+        }
+        return create_fz6_default_map();
     }
 
     void save_map_dialog() {
@@ -1511,19 +1527,19 @@ private:
     }
 
     void load_fz6_starter() {
-        current_map_ = create_fz6_default_map();
+        current_map_ = load_local_default_or_starter();
         current_table_idx_ = 0;
         undo_stack_.clear();
         redo_stack_.clear();
         modified_ = false;
         sync_map_views();
-        set_status("Loaded Yamaha FZ6 (PC6-22014) starter map.");
+        set_status("Loaded Yamaha FZ6 default map.");
     }
 
     void load_compare_dialog() {
         Fl_Native_File_Chooser fc(Fl_Native_File_Chooser::BROWSE_FILE);
-        fc.title("Open Baseline Map for Diff Compare (.p6m / .pvm)");
-        fc.filter("Power Commander Maps\t*.{p6m,pvm}");
+        fc.title("Open Baseline Map for Diff Compare (.p6m / .pvm / .djm)");
+        fc.filter("Power Commander Maps\t*.{p6m,pvm,djm}");
         if (fc.show() != 0) return;
 
         PvmFile loaded;

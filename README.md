@@ -9,7 +9,7 @@
 
 A fast, lightweight, single-binary **native FLTK 1.4** open-source alternative to Dynojet Power Core / C3 Tuning for **Power Commander 6** (including Yamaha FZ6 `PC6-22014`) and **Power Commander V**.
 
-Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0x0502`) and reads/writes standard **`.p6m`** and **`.pvm`** map files directly — **no browser, no Electron, no .NET runtime, no Wine**.
+Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0x0502`) and reads/writes **`.p6m`**, **`.pvm`**, and imports legacy Power Commander III **`.djm`** map files directly — **no browser, no Electron, no .NET runtime, no Wine**.
 
 ## Screenshots
 
@@ -93,8 +93,11 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ./build/openpc6 info
 ./build/openpc6 read-map backup_fz6.p6m
 ./build/openpc6 write-map tuned_fz6.p6m
-./build/openpc6 inspect backup_fz6.p6m
+./build/openpc6 inspect M410-001.djm
+./build/openpc6 convert M410-001.djm fz6_converted.p6m
 ./build/openpc6 live
+
+# Tip: place any local default.p6m or default.djm next to openpc6 to auto-load it on startup.
 ```
 
 ## Safety Notice

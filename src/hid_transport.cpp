@@ -508,14 +508,27 @@ public:
         fram_[0x6B80 + 25] = 1; fram_[0x6B80 + 26] = 1; wr_le16(&fram_[0x6B80 + 27], 25);
         fram_[0x6B80 + 29] = 2; fram_[0x6B80 + 30] = 1; wr_le16(&fram_[0x6B80 + 31], 30);
 
-        // 6. Populate initial FZ6 map into FRAM!
-        PvmFile fz6 = create_fz6_default_map();
+        // 6. Populate initial FZ6 map into FRAM (uses local default.p6m / M410-001.djm if present)!
+        PvmFile fz6;
+        bool loaded_local = false;
+        static const char* kSimMapPaths[] = {
+            "default.p6m", "default.djm", "M410-001.p6m", "M410-001.djm", "../M410-001.djm"
+        };
+        for (const char* p : kSimMapPaths) {
+            std::string lerr;
+            if (load_pvm_file(p, fz6, lerr) && !fz6.devices.empty()) {
+                fz6.devices[0].map_type = 22014;
+                loaded_local = true;
+                break;
+            }
+        }
+        if (!loaded_local) fz6 = create_fz6_default_map();
         FramMapBlobs blobs;
         std::string err;
         if (build_fram_map_blobs(fz6.devices[0], kTableListAddr, blobs, err)) {
             std::memcpy(&fram_[kTableListAddr - 0x80000000u], blobs.header_and_axes.data(), blobs.header_and_axes.size());
             std::memcpy(&fram_[0], blobs.table_data.data(), blobs.table_data.size());
-            std::memcpy(&fram_[0x7800], blobs.notes_data.data(), blobs.notes_data.size());
+            std::memcpy(&fram_[0x7800], blobs.notes_data.data(), std::min<size_t>(blobs.notes_data.size(), fram_.size() - 0x7800));
         }
     }
 

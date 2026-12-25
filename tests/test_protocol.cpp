@@ -98,6 +98,38 @@ static void test_p6m_pvm_roundtrip() {
     PvmFile bad_out;
     assert(!parse_pvm_bytes(bad, bad_out, err));
 
+    // Test synthetic PCIII USB .djm (v202) import
+    {
+        std::vector<uint8_t> djm;
+        auto push16 = [&](int16_t v) { djm.push_back(v & 0xFF); djm.push_back((v >> 8) & 0xFF); };
+        auto push32 = [&](int32_t v) { for (int i = 0; i < 4; ++i) djm.push_back((v >> (i * 8)) & 0xFF); };
+        push32(202); // version
+        push32(157); // map_type
+        push16(1);   // table_count
+        push16(2);   // col_count (TPS)
+        push16(8);   // notes_sz
+        push16(0);   // mode = Basic
+        for (int i = 0; i < 8; ++i) djm.push_back(i == 1 ? 4 : 0); // cyls
+        push16(250); // rpm_res
+        push16(0);   // pad -> 28B header
+        const char* note = "TestDJM";
+        for (int i = 0; i < 8; ++i) djm.push_back(static_cast<uint8_t>(note[i]));
+        push32(0); push32(100); // TPS: 0%, 100%
+        djm.push_back(1); djm.push_back(0); push16(2); // Fuel, idx 0, 2 RPM rows
+        for (int i = 0; i < 16; ++i) djm.push_back(0); // reserved
+        push32(2000); push32(4000); // RPMs
+        // Column-major: col 0 (r0=5, r1=10), col 1 (r0=20, r1=32)
+        push32(5); push32(10); push32(20); push32(32);
+
+        PvmFile djm_out;
+        assert(parse_pvm_bytes(djm, djm_out, err));
+        assert(djm_out.devices.size() == 1 && djm_out.devices[0].tables.size() == 1);
+        const auto& t = djm_out.devices[0].tables[0];
+        assert(t.nx == 2 && t.ny == 2);
+        assert(t.values[0] == 5.0f && t.values[1] == 20.0f && t.values[2] == 10.0f && t.values[3] == 32.0f);
+        assert(djm_out.devices[0].notes[0].text == "TestDJM");
+    }
+
     std::cout << "[PASS] test_p6m_pvm_roundtrip\n";
 }
 

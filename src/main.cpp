@@ -46,11 +46,14 @@ Usage:
   openpc6 read-map <out.p6m|.pvm> [--sim]
       Read the live map from the connected Power Commander and save to disk.
 
-  openpc6 write-map <in.p6m|.pvm> [--sim] [--ex-limits]
-      Write a .p6m/.pvm map to the connected Power Commander FRAM (pass --ex-limits to clamp to +-15% / +-8 deg).
+  openpc6 write-map <in.p6m|.pvm|.djm> [--sim] [--ex-limits]
+      Write a .p6m/.pvm/.djm map to the connected Power Commander FRAM (pass --ex-limits to clamp to +-15% / +-8 deg).
 
-  openpc6 inspect <file.p6m|.pvm>
-      Inspect headers, axes, tables, and notes of a local .p6m or .pvm map file.
+  openpc6 inspect <file.p6m|.pvm|.djm>
+      Inspect headers, axes, tables, and notes of a local .p6m, .pvm, or PCIII .djm map file.
+
+  openpc6 convert <in.djm|.pvm|.p6m> <out.p6m|.pvm>
+      Convert any PCIII .djm or PCV .pvm map file into a PC6 .p6m (or .pvm) file.
 
   openpc6 live [--sim] [--count 20]
       Stream live RPM, TPS, AFR, Gear, Duty Cycle, and Fuel Adjustment in the terminal.
@@ -92,7 +95,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (cmd == "probe" || cmd == "inspect" || cmd == "info" ||
+    if (cmd == "probe" || cmd == "inspect" || cmd == "convert" || cmd == "info" ||
         cmd == "read-map" || cmd == "write-map" || cmd == "live") {
 #ifdef _WIN32
         attach_parent_console_if_needed();
@@ -111,6 +114,23 @@ int main(int argc, char** argv) {
                       << "  " << d.product_name
                       << (d.serial.empty() ? "" : (" (S/N: " + d.serial + ")")) << "\n";
         }
+        return 0;
+    }
+
+    if (cmd == "convert") {
+        if (arg_start + 1 >= argc) { std::cerr << "Usage: openpc6 convert <in.djm|.pvm|.p6m> <out.p6m|.pvm>\n"; return 1; }
+        PvmFile f;
+        std::string err;
+        if (!load_pvm_file(argv[arg_start], f, err) || f.devices.empty()) {
+            std::cerr << "Failed to load " << argv[arg_start] << ": " << err << "\n";
+            return 1;
+        }
+        if (!save_pvm_file(argv[arg_start + 1], f, err)) {
+            std::cerr << "Failed to save " << argv[arg_start + 1] << ": " << err << "\n";
+            return 1;
+        }
+        std::cout << "Converted " << argv[arg_start] << " (" << f.devices[0].tables.size()
+                  << " tables) -> " << argv[arg_start + 1] << "\n";
         return 0;
     }
 

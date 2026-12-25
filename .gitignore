@@ -3,6 +3,14 @@ build/
 .deps/
 src/ui_bundle.hpp
 
+# Local user/OEM map files (never commit proprietary Dynojet tunes)
+default.p6m
+default.pvm
+default.djm
+*.djm
+*.p6m
+*.pvm
+
 # CMake / IDE / OS files
 CMakeFiles/
 CMakeCache.txt

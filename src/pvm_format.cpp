@@ -524,10 +524,228 @@ std::vector<PvmTableHeader> create_table_headers(const PvmDeviceMap& dev) {
 }
 } // namespace
 
-bool parse_pvm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::string& err) {
-    if (bytes.size() < 20) { err = "File too small to be a .p6m/.pvm map"; return false; }
+bool parse_djm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::string& err) {
+    if (bytes.size() < 28) { err = "DJM file too small"; return false; }
+    int32_t ver = rd_i32(&bytes[0]);
+    if (ver != 201 && ver != 202) { err = "Unsupported DJM version"; return false; }
+
+    PvmDeviceMap dev;
+    dev.type = PvmDeviceType::PC5;
+    dev.ds_threshold = 60;
+    dev.ds_slope = 2;
+    dev.system_info.num_channels = 4;
+    dev.system_info.num_cylinders = 4;
+    dev.system_info.num_gears = 6;
+    dev.system_info.associated_cylinders = {0, 1, 2, 3};
+    dev.system_info.channel_types = {1, 1, 1, 1};
+
+    if (ver == 202) {
+        // PC3USB .djm (28-byte header)
+        int32_t map_type = rd_i32(&bytes[4]);
+        int16_t tbl_cnt = rd_i16(&bytes[8]);
+        int16_t col_cnt = rd_i16(&bytes[10]);
+        int16_t notes_sz = rd_i16(&bytes[12]);
+        int16_t mode = rd_i16(&bytes[14]); // 0=Basic, 1=Advanced (per-cylinder)
+        uint8_t fuel_cyls = bytes[17];
+        if (fuel_cyls > 0 && fuel_cyls <= 8) dev.system_info.num_cylinders = fuel_cyls;
+        dev.map_type = map_type;
+
+        if (tbl_cnt <= 0 || tbl_cnt > 32 || col_cnt <= 0 || col_cnt >= 192 || notes_sz < 0) {
+            err = "Invalid DJM v202 header dimensions";
+            return false;
+        }
+        size_t pos = 28;
+        if (pos + static_cast<size_t>(notes_sz) > bytes.size()) {
+            err = "Truncated DJM notes";
+            return false;
+        }
+        if (notes_sz > 0) {
+            const char* np = reinterpret_cast<const char*>(&bytes[pos]);
+            size_t slen = strnlen(np, static_cast<size_t>(notes_sz));
+            std::string note_str(np, slen);
+            for (char& ch : note_str) {
+                if (ch == '\r' || ch == '\n') ch = ' ';
+            }
+            dev.notes.push_back({1, note_str});
+        }
+        pos += static_cast<size_t>(notes_sz);
+
+        if (pos + static_cast<size_t>(col_cnt) * 4u > bytes.size()) {
+            err = "Truncated DJM TPS axis";
+            return false;
+        }
+        PvmAxis tps_ax;
+        tps_ax.channel = static_cast<uint8_t>(PvmAxisChannel::ThrottlePosition);
+        tps_ax.values.resize(static_cast<size_t>(col_cnt));
+        for (int c = 0; c < col_cnt; ++c) {
+            tps_ax.values[static_cast<size_t>(c)] = static_cast<float>(rd_i32(&bytes[pos]));
+            pos += 4;
+        }
+        dev.axes.push_back(std::move(tps_ax));
+
+        for (int ti = 0; ti < tbl_cnt; ++ti) {
+            if (pos + 20u > bytes.size()) { err = "Truncated DJM table header"; return false; }
+            uint8_t ttype = bytes[pos + 0]; // 1=Fuel, 2=Ignition, 3=BMW
+            uint8_t tidx = bytes[pos + 1];
+            int16_t num_rpm = rd_i16(&bytes[pos + 2]);
+            pos += 20; // 4B header + 16B reserved
+
+            if (num_rpm <= 0 || num_rpm >= 192) { err = "Invalid DJM RPM row count"; return false; }
+            size_t need = static_cast<size_t>(num_rpm) * 4u +
+                          static_cast<size_t>(col_cnt) * static_cast<size_t>(num_rpm) * 4u;
+            if (pos + need > bytes.size()) { err = "Truncated DJM table data"; return false; }
+
+            PvmAxis rpm_ax;
+            rpm_ax.channel = static_cast<uint8_t>(PvmAxisChannel::EngineRPM);
+            rpm_ax.values.resize(static_cast<size_t>(num_rpm));
+            for (int r = 0; r < num_rpm; ++r) {
+                rpm_ax.values[static_cast<size_t>(r)] = static_cast<float>(rd_i32(&bytes[pos]));
+                pos += 4;
+            }
+
+            int rpm_ax_idx = -1;
+            for (size_t ai = 1; ai < dev.axes.size(); ++ai) {
+                if (dev.axes[ai].channel == rpm_ax.channel && dev.axes[ai].values == rpm_ax.values) {
+                    rpm_ax_idx = static_cast<int>(ai);
+                    break;
+                }
+            }
+            if (rpm_ax_idx < 0) {
+                rpm_ax_idx = static_cast<int>(dev.axes.size());
+                dev.axes.push_back(std::move(rpm_ax));
+            }
+
+            PvmTable tbl;
+            tbl.position = 1;
+            tbl.dimension = 1;
+            tbl.gears_mask = 0x3F;
+            tbl.x_axis_index = 0;
+            tbl.y_axis_index = rpm_ax_idx;
+            tbl.nx = static_cast<size_t>(col_cnt);
+            tbl.ny = static_cast<size_t>(num_rpm);
+            tbl.values.assign(tbl.nx * tbl.ny, 0.0f);
+
+            if (ttype == 2) {
+                tbl.table_class = static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment);
+                tbl.channel = static_cast<uint8_t>(PvmTableChannel::IgnitionAdjustment0);
+            } else {
+                tbl.table_class = static_cast<uint8_t>(PvmTableClass::FuelAdjustment);
+                tbl.channel = static_cast<uint8_t>(PvmTableChannel::FuelAdjustment0);
+            }
+            if (mode == 1 && tidx < 4) {
+                tbl.device_channels_mask = static_cast<uint8_t>(1u << tidx);
+            } else {
+                tbl.device_channels_mask = 0x0F;
+            }
+
+            // DJM v202 stores column-major: outer x (TPS), inner y (RPM)
+            for (int c = 0; c < col_cnt; ++c) {
+                for (int r = 0; r < num_rpm; ++r) {
+                    int32_t v = rd_i32(&bytes[pos]);
+                    pos += 4;
+                    tbl.values[static_cast<size_t>(r) * tbl.nx + static_cast<size_t>(c)] = static_cast<float>(v);
+                }
+            }
+            dev.tables.push_back(std::move(tbl));
+        }
+    } else {
+        // Legacy PC3 .djm v201 (52-byte header)
+        if (bytes.size() < 52) { err = "Truncated DJM v201 header"; return false; }
+        int32_t tbl_cnt = rd_i32(&bytes[4]);
+        int32_t row_cnt = rd_i32(&bytes[8]);
+        int32_t col_cnt = rd_i32(&bytes[12]);
+        int32_t map_type = rd_i32(&bytes[40]);
+        int32_t notes_sz = rd_i32(&bytes[44]);
+        int32_t notes_off = rd_i32(&bytes[48]);
+        if (map_type >= 2000 && map_type < 3000) map_type -= 2000;
+        else if (map_type >= 1100 && map_type < 2000) map_type -= 1000;
+        dev.map_type = map_type;
+
+        if (tbl_cnt <= 0 || tbl_cnt > 8 || row_cnt <= 0 || row_cnt >= 192 || col_cnt <= 0 || col_cnt >= 192) {
+            err = "Invalid DJM v201 header dimensions";
+            return false;
+        }
+        size_t pos = 52;
+        if (pos + static_cast<size_t>(col_cnt) * 4u > bytes.size()) {
+            err = "Truncated DJM v201 TPS axis";
+            return false;
+        }
+        PvmAxis tps_ax;
+        tps_ax.channel = static_cast<uint8_t>(PvmAxisChannel::ThrottlePosition);
+        tps_ax.values.resize(static_cast<size_t>(col_cnt));
+        for (int c = 0; c < col_cnt; ++c) {
+            tps_ax.values[static_cast<size_t>(c)] = static_cast<float>(rd_i32(&bytes[pos]));
+            pos += 4;
+        }
+        dev.axes.push_back(std::move(tps_ax));
+
+        PvmAxis rpm_ax;
+        rpm_ax.channel = static_cast<uint8_t>(PvmAxisChannel::EngineRPM);
+        rpm_ax.values.resize(static_cast<size_t>(row_cnt));
+
+        size_t row_stride = 4u + static_cast<size_t>(tbl_cnt) * static_cast<size_t>(col_cnt) * 4u;
+        if (pos + static_cast<size_t>(row_cnt) * row_stride > bytes.size()) {
+            err = "Truncated DJM v201 table rows";
+            return false;
+        }
+
+        std::vector<PvmTable> tbls(static_cast<size_t>(tbl_cnt));
+        for (int ti = 0; ti < tbl_cnt; ++ti) {
+            auto& tbl = tbls[static_cast<size_t>(ti)];
+            tbl.position = 1;
+            tbl.dimension = 1;
+            tbl.gears_mask = 0x3F;
+            tbl.device_channels_mask = 0x0F;
+            tbl.table_class = (ti == 1)
+                ? static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment)
+                : static_cast<uint8_t>(PvmTableClass::FuelAdjustment);
+            tbl.channel = (ti == 1)
+                ? static_cast<uint8_t>(PvmTableChannel::IgnitionAdjustment0)
+                : static_cast<uint8_t>(PvmTableChannel::FuelAdjustment0);
+            tbl.x_axis_index = 0;
+            tbl.y_axis_index = 1;
+            tbl.nx = static_cast<size_t>(col_cnt);
+            tbl.ny = static_cast<size_t>(row_cnt);
+            tbl.values.assign(tbl.nx * tbl.ny, 0.0f);
+        }
+
+        for (int r = 0; r < row_cnt; ++r) {
+            rpm_ax.values[static_cast<size_t>(r)] = static_cast<float>(rd_i32(&bytes[pos]));
+            pos += 4;
+            for (int ti = 0; ti < tbl_cnt; ++ti) {
+                for (int c = 0; c < col_cnt; ++c) {
+                    tbls[static_cast<size_t>(ti)].values[static_cast<size_t>(r) * static_cast<size_t>(col_cnt) + static_cast<size_t>(c)] =
+                        static_cast<float>(rd_i32(&bytes[pos]));
+                    pos += 4;
+                }
+            }
+        }
+        dev.axes.push_back(std::move(rpm_ax));
+        for (auto& tbl : tbls) dev.tables.push_back(std::move(tbl));
+
+        if (notes_off > 0 && notes_sz > 0 &&
+            static_cast<uint64_t>(notes_off) + static_cast<uint64_t>(notes_sz) <= bytes.size()) {
+            const char* np = reinterpret_cast<const char*>(&bytes[notes_off]);
+            size_t slen = strnlen(np, static_cast<size_t>(notes_sz));
+            dev.notes.push_back({1, std::string(np, slen)});
+        }
+    }
+
+    if (dev.notes.empty()) dev.notes.push_back({1, "Imported from PCIII .djm"});
     out = PvmFile{};
-    out.version = rd_i32(&bytes[0]);
+    out.version = 5;
+    out.devices.push_back(std::move(dev));
+    return true;
+}
+
+bool parse_pvm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::string& err) {
+    if (bytes.size() < 20) { err = "File too small to be a .p6m/.pvm/.djm map"; return false; }
+    int32_t ver = rd_i32(&bytes[0]);
+    if (ver == 201 || ver == 202) {
+        return parse_djm_bytes(bytes, out, err);
+    }
+    out = PvmFile{};
+    out.version = ver;
 
     if (out.version == 2 || out.version == 5) {
         // Single-device map (.pvm v2 or .p6m v5)
