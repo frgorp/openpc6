@@ -57,6 +57,9 @@ Usage:
   openpc6 convert <in.djm|.pvm|.p6m> <out.p6m|.pvm>
       Convert any PCIII .djm or PCV .pvm map file into a PC6 .p6m (or .pvm) file.
 
+  openpc6 base-map <out.p6m|.pvm>
+      Export the local/embedded Yamaha FZ6 base map directly to a .p6m or .pvm file.
+
   openpc6 live [--sim] [--count 20]
       Stream live RPM, TPS, AFR, Gear, Duty Cycle, and Fuel Adjustment in the terminal.
 
@@ -103,7 +106,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (cmd == "probe" || cmd == "inspect" || cmd == "convert" || cmd == "info" ||
+    if (cmd == "probe" || cmd == "inspect" || cmd == "convert" || cmd == "base-map" || cmd == "info" ||
         cmd == "read-map" || cmd == "write-map" || cmd == "live" ||
         cmd == "dump-flash" || cmd == "flash-firmware") {
 #ifdef _WIN32
@@ -140,6 +143,19 @@ int main(int argc, char** argv) {
         }
         std::cout << "Converted " << argv[arg_start] << " (" << f.devices[0].tables.size()
                   << " tables) -> " << argv[arg_start + 1] << "\n";
+        return 0;
+    }
+
+    if (cmd == "base-map") {
+        if (arg_start >= argc) { std::cerr << "Usage: openpc6 base-map <out.p6m|.pvm>\n"; return 1; }
+        std::string src_label;
+        PvmFile f = load_fz6_base_map(&src_label);
+        std::string err;
+        if (!save_pvm_file(argv[arg_start], f, err)) {
+            std::cerr << "Failed to save base map: " << err << "\n";
+            return 1;
+        }
+        std::cout << "Exported FZ6 Base Map [" << src_label << "] -> " << argv[arg_start] << "\n";
         return 0;
     }
 

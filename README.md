@@ -35,6 +35,7 @@ Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0
 - **2D Heatmap & Interactive 3D Surface Map Editor**:
   - Drag-select regions, keyboard navigation, direct inline cell editing, `-1`/`+1` nudge, `-5%`/`+5%` scaling
   - Horizontal, vertical, and **bilinear interpolation** + **3×3 Gaussian smoothing**
+  - **Non-destructive Import & Axis Resampling**: `Import...` / `Open...` / `Base Map` let you preview tables and bilinearly resample `.p6m`/`.pvm`/`.djm`/`.csv` tables onto your PC6's native RPM/TPS axes (with Undo) without blindly clobbering the active map
   - Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), TSV clipboard copy/paste (Excel & Power Core compatible), CSV export
   - **Map Compare / Diff overlay** against any baseline `.p6m`/`.pvm`
   - Pure vector interactive 3D surface plot (drag to orbit, wheel to zoom, double-click to reset) — zero OpenGL dependency
@@ -100,6 +101,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ./build/openpc6 write-map tuned_fz6.p6m
 ./build/openpc6 inspect M410-001.djm
 ./build/openpc6 convert M410-001.djm fz6_converted.p6m
+./build/openpc6 base-map fz6_base.p6m
 ./build/openpc6 dump-flash pc6_flash_backup.bin
 ./build/openpc6 flash-firmware custom_fw.s19
 ./build/openpc6 live

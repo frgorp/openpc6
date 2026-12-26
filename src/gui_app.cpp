@@ -24,6 +24,7 @@
 #include <FL/fl_ask.H>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -158,8 +159,12 @@ private:
     bool show_diff_ = false;
     bool enforce_limits_ = false;
 
-    std::vector<std::vector<float>> undo_stack_;
-    std::vector<std::vector<float>> redo_stack_;
+    struct TableSnapshot {
+        PvmTable table;
+        std::vector<PvmAxis> axes;
+    };
+    std::vector<TableSnapshot> undo_stack_;
+    std::vector<TableSnapshot> redo_stack_;
 
     LiveTelemetry last_telem_{};
     bool telem_paused_ = false;
@@ -285,9 +290,9 @@ private:
         style_button(btn_save);
         btn_save->callback([](Fl_Widget*, void* u) { static_cast<StudioWindow*>(u)->save_map_dialog(); }, this);
 
-        auto* btn_fz6 = new Fl_Button(854, 10, 88, 26, "FZ6 Starter");
-        style_button(btn_fz6);
-        btn_fz6->callback([](Fl_Widget*, void* u) { static_cast<StudioWindow*>(u)->load_fz6_starter(); }, this);
+        auto* btn_fz6 = new Fl_Button(854, 10, 88, 26, "Base Map");
+        style_button(btn_fz6, rgb(30, 74, 52));
+        btn_fz6->callback([](Fl_Widget*, void* u) { static_cast<StudioWindow*>(u)->open_base_map_dialog(); }, this);
 
         status_pill_ = new Fl_Box(950, 10, W - 960, 26, "DISCONNECTED (Offline FZ6 Map)");
         status_pill_->box(FL_BORDER_BOX);
@@ -429,10 +434,11 @@ private:
             return b;
         };
 
-        add_btn2("Copy TSV",   68, kBgElevated, [this] { copy_selection(); });
-        add_btn2("Paste TSV",  72, kBgElevated, [this] { paste_selection(); });
-        add_btn2("Export CSV", 78, kBgElevated, [this] { export_csv_dialog(); });
-        add_btn2("Compare...", 82, kBgElevated, [this] { load_compare_dialog(); });
+        add_btn2("Copy TSV",   66, kBgElevated,     [this] { copy_selection(); });
+        add_btn2("Paste TSV",  70, kBgElevated,     [this] { paste_selection(); });
+        add_btn2("Import...",  74, rgb(37, 74, 128),[this] { import_map_dialog(); });
+        add_btn2("Export CSV", 76, kBgElevated,     [this] { export_csv_dialog(); });
+        add_btn2("Compare...", 78, kBgElevated,     [this] { load_compare_dialog(); });
 
         chk_diff_ = new Fl_Check_Button(bx2 + 4, Y + 41, 86, 24, "Show Diff");
         chk_diff_->labelcolor(kTextPrimary);
@@ -1034,7 +1040,19 @@ private:
         status_pill_->redraw();
 
         populate_device_panel();
-        read_map_from_device();
+        if (modified_ || !current_file_path_.empty()) {
+            int r = fl_choice(
+                "Connected to %s (%s).\n\n"
+                "You currently have a map loaded/edited in the editor.\n"
+                "Do you want to read the live map from the device (overwriting the editor table), or keep your current table?",
+                "Keep Current Table", "Read Map from PC6", nullptr,
+                summary_.board_name.c_str(), summary_.mfg.part_number.c_str());
+            if (r == 1) {
+                read_map_from_device(true);
+            }
+        } else {
+            read_map_from_device(true);
+        }
         read_raw_memory();
         refresh_wire_log();
         set_status("Connected to " + summary_.board_name + " (" + summary_.mfg.part_number + ")");
@@ -1139,10 +1157,17 @@ private:
         }
     }
 
-    void read_map_from_device() {
+    void read_map_from_device(bool skip_confirm = false) {
         if (!connected_ || !client_) {
             fl_message("Connect to a Power Commander or Simulator first.");
             return;
+        }
+        if (!skip_confirm && modified_) {
+            int ok = fl_choice(
+                "You have unsaved changes in the current map table.\n"
+                "Overwrite the editor with the live map from %s?",
+                "Cancel", "Overwrite from PC6", nullptr, summary_.mfg.part_number.c_str());
+            if (ok != 1) return;
         }
         PvmFile fetched;
         std::string err;
@@ -1151,6 +1176,7 @@ private:
             return;
         }
         current_map_ = std::move(fetched);
+        current_file_path_.clear();
         current_table_idx_ = 0;
         undo_stack_.clear();
         redo_stack_.clear();
@@ -1520,33 +1546,36 @@ private:
 
     void push_undo() {
         if (current_map_.devices.empty()) return;
-        const auto& tbl = current_map_.devices[0].tables[current_table_idx_];
-        undo_stack_.push_back(tbl.values);
+        const auto& dev = current_map_.devices[0];
+        if (current_table_idx_ >= dev.tables.size()) return;
+        undo_stack_.push_back({dev.tables[current_table_idx_], dev.axes});
         if (undo_stack_.size() > 64) undo_stack_.erase(undo_stack_.begin());
         redo_stack_.clear();
     }
 
     void undo() {
         if (undo_stack_.empty() || current_map_.devices.empty()) return;
-        auto& tbl = current_map_.devices[0].tables[current_table_idx_];
-        redo_stack_.push_back(tbl.values);
-        tbl.values = undo_stack_.back();
+        auto& dev = current_map_.devices[0];
+        if (current_table_idx_ >= dev.tables.size()) return;
+        redo_stack_.push_back({dev.tables[current_table_idx_], dev.axes});
+        auto snap = std::move(undo_stack_.back());
         undo_stack_.pop_back();
-        map_table_->redraw();
-        surface_3d_->redraw();
-        update_selection_status();
+        dev.axes = std::move(snap.axes);
+        dev.tables[current_table_idx_] = std::move(snap.table);
+        sync_map_views();
         set_status("Undid last table edit.");
     }
 
     void redo() {
         if (redo_stack_.empty() || current_map_.devices.empty()) return;
-        auto& tbl = current_map_.devices[0].tables[current_table_idx_];
-        undo_stack_.push_back(tbl.values);
-        tbl.values = redo_stack_.back();
+        auto& dev = current_map_.devices[0];
+        if (current_table_idx_ >= dev.tables.size()) return;
+        undo_stack_.push_back({dev.tables[current_table_idx_], dev.axes});
+        auto snap = std::move(redo_stack_.back());
         redo_stack_.pop_back();
-        map_table_->redraw();
-        surface_3d_->redraw();
-        update_selection_status();
+        dev.axes = std::move(snap.axes);
+        dev.tables[current_table_idx_] = std::move(snap.table);
+        sync_map_views();
         set_status("Redid table edit.");
     }
 
@@ -1711,6 +1740,200 @@ private:
         set_status(buf);
     }
 
+    static std::string table_stats_label(const PvmTable& t) {
+        float mn = 0.0f, mx = 0.0f;
+        if (!t.values.empty()) {
+            mn = mx = t.values[0];
+            for (float v : t.values) {
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        }
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "%s  (%zux%zu, range %+.0f .. %+.0f)",
+                      t.display_name().c_str(), t.ny, t.nx, mn, mx);
+        return buf;
+    }
+
+    // Non-destructive modal Import / Load dialog: never clobbers the table without explicit choice!
+    void show_import_or_load_dialog(const PvmFile& src_file, const std::string& src_name,
+                                    bool default_import_mode, bool allow_export_copy,
+                                    const std::string& file_path_if_replaced) {
+        if (src_file.devices.empty() || src_file.devices[0].tables.empty()) {
+            fl_alert("Selected map contains no tables.");
+            return;
+        }
+        const auto& sdev = src_file.devices[0];
+        bool has_cur = (!current_map_.devices.empty() && current_table_idx_ < current_map_.devices[0].tables.size());
+
+        struct DialogState {
+            int action = 0; // 0=cancel, 1=apply, 2=export_copy
+            Fl_Double_Window* win = nullptr;
+        } st;
+
+        const int DW = 590;
+        const int DH = 330;
+        auto* dlg = new Fl_Double_Window(x() + (w() - DW) / 2, y() + (h() - DH) / 2, DW, DH,
+                                         allow_export_copy ? "FZ6 Base Map - Import / Load / Export"
+                                                           : "Import / Load Power Commander Map");
+        dlg->color(kBgWindow);
+        dlg->set_modal();
+        st.win = dlg;
+
+        // Source summary box
+        std::ostringstream info;
+        info << "Source: " << src_name << "\n"
+             << "MapType: " << sdev.map_type
+             << "  |  Tables: " << sdev.tables.size()
+             << "  |  Cylinders: " << static_cast<int>(sdev.system_info.num_cylinders);
+        if (!sdev.notes.empty() && !sdev.notes[0].text.empty()) {
+            info << "\nNotes: " << sdev.notes[0].text;
+        }
+        if (has_cur) {
+            const auto& ct = current_map_.devices[0].tables[current_table_idx_];
+            info << "\nCurrent Active Table: " << ct.display_name() << " (" << ct.ny << "x" << ct.nx << ")";
+        }
+
+        auto* box_info = new Fl_Box(14, 14, DW - 28, 92);
+        box_info->box(FL_BORDER_BOX);
+        box_info->color(kBgSurface);
+        box_info->labelcolor(kTextPrimary);
+        box_info->labelfont(FL_COURIER);
+        box_info->labelsize(11);
+        box_info->align(FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
+        box_info->copy_label(info.str().c_str());
+
+        auto* ch_src_tbl = new Fl_Choice(138, 122, DW - 152, 26, "Source Table:");
+        style_choice(ch_src_tbl);
+        int default_src_idx = 0;
+        uint8_t cur_cls = has_cur ? current_map_.devices[0].tables[current_table_idx_].table_class : 0;
+        for (size_t i = 0; i < sdev.tables.size(); ++i) {
+            std::string lbl = "[" + std::to_string(i + 1) + "] " + table_stats_label(sdev.tables[i]);
+            ch_src_tbl->add(lbl.c_str());
+            if (has_cur && sdev.tables[i].table_class == cur_cls && default_src_idx == 0 && i > 0) {
+                default_src_idx = static_cast<int>(i);
+            }
+        }
+        ch_src_tbl->value(default_src_idx);
+
+        auto* ch_mode = new Fl_Choice(138, 160, DW - 152, 26, "Action:");
+        style_choice(ch_mode);
+        ch_mode->add("Import values into active table (resample onto current RPM/TPS axes)");
+        ch_mode->add("Import into active table (copy source axes && values)");
+        ch_mode->add("Replace entire map (overwrite all tables && device metadata)");
+        ch_mode->value((has_cur && default_import_mode) ? 0 : 2);
+
+        auto* chk_notes = new Fl_Check_Button(138, 196, DW - 152, 24, "Also copy map notes");
+        chk_notes->labelcolor(kTextPrimary);
+        chk_notes->labelsize(11);
+        chk_notes->value((has_cur && default_import_mode) ? 0 : 1);
+
+        auto* lbl_hint = new Fl_Box(14, 228, DW - 28, 38,
+            "Tip: 'Import values (resample)' preserves your PC6's native RPM/TPS axes && map structure,\n"
+            "interpolating PCIII/PCV tables onto your active table cleanly with full Undo (Ctrl+Z) support.");
+        lbl_hint->labelcolor(kAccentCyan);
+        lbl_hint->labelfont(FL_HELVETICA);
+        lbl_hint->labelsize(11);
+        lbl_hint->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
+
+        if (allow_export_copy) {
+            auto* btn_exp = new Fl_Button(14, DH - 42, 198, 28, "Save Base Map (.p6m)...");
+            style_button(btn_exp, rgb(30, 74, 52));
+            btn_exp->callback([](Fl_Widget*, void* u) {
+                auto* s = static_cast<DialogState*>(u);
+                s->action = 2;
+                s->win->hide();
+            }, &st);
+        }
+
+        auto* btn_cancel = new Fl_Button(DW - 224, DH - 42, 92, 28, "Cancel");
+        style_button(btn_cancel);
+        btn_cancel->callback([](Fl_Widget*, void* u) {
+            auto* s = static_cast<DialogState*>(u);
+            s->action = 0;
+            s->win->hide();
+        }, &st);
+
+        auto* btn_apply = new Fl_Button(DW - 124, DH - 42, 110, 28, "Apply");
+        style_button(btn_apply, rgb(37, 74, 128));
+        btn_apply->callback([](Fl_Widget*, void* u) {
+            auto* s = static_cast<DialogState*>(u);
+            s->action = 1;
+            s->win->hide();
+        }, &st);
+
+        dlg->end();
+        dlg->show();
+        while (dlg->shown()) Fl::wait();
+
+        int chosen_src = std::max(0, ch_src_tbl->value());
+        int chosen_mode = std::max(0, ch_mode->value());
+        bool copy_notes = (chk_notes->value() != 0);
+        delete dlg;
+
+        if (st.action == 0) {
+            set_status("Cancelled — current table unchanged.");
+            return;
+        }
+
+        if (st.action == 2) {
+            Fl_Native_File_Chooser fc(Fl_Native_File_Chooser::BROWSE_SAVE_FILE);
+            fc.title("Save FZ6 Base Map (.p6m / .pvm)");
+            fc.filter("PC6 Map\t*.p6m\nPCV Map\t*.pvm");
+            fc.preset_file("FZ6_M410-001_base.p6m");
+            if (fc.show() != 0) return;
+            std::string err;
+            if (!save_pvm_file(fc.filename(), src_file, err)) {
+                fl_alert("Failed to save base map:\n%s", err.c_str());
+                return;
+            }
+            set_status(std::string("Exported FZ6 Base Map to ") + fc.filename() + " (current table unchanged).");
+            return;
+        }
+
+        // Apply chosen import/replace action
+        if (chosen_mode == 2 || !has_cur) {
+            current_map_ = src_file;
+            current_file_path_ = file_path_if_replaced;
+            current_table_idx_ = std::min<size_t>(static_cast<size_t>(chosen_src),
+                                                  current_map_.devices[0].tables.size() - 1);
+            undo_stack_.clear();
+            redo_stack_.clear();
+            modified_ = file_path_if_replaced.empty();
+            sync_map_views();
+            set_status("Loaded full map from " + src_name);
+            return;
+        }
+
+        // Import into active table (with Undo!)
+        push_undo();
+        std::string err;
+        bool ok = false;
+        if (chosen_mode == 0) {
+            ok = resample_table_onto(sdev, static_cast<size_t>(chosen_src),
+                                     current_map_.devices[0], current_table_idx_,
+                                     enforce_limits_, err);
+        } else {
+            ok = replace_table_with_source(sdev, static_cast<size_t>(chosen_src),
+                                           current_map_.devices[0], current_table_idx_,
+                                           enforce_limits_, err);
+        }
+        if (!ok) {
+            undo_stack_.pop_back();
+            fl_alert("Import failed:\n%s", err.c_str());
+            return;
+        }
+        if (copy_notes && !sdev.notes.empty()) {
+            if (current_map_.devices[0].notes.empty()) current_map_.devices[0].notes.push_back({1, ""});
+            current_map_.devices[0].notes[0].text = sdev.notes[0].text;
+        }
+        modified_ = true;
+        sync_map_views();
+        set_status(std::string(chosen_mode == 0 ? "Imported & resampled '" : "Imported axes & values from '") +
+                   sdev.tables[static_cast<size_t>(chosen_src)].display_name() + "' from " + src_name +
+                   " (Ctrl+Z to undo).");
+    }
+
     void open_map_dialog() {
         Fl_Native_File_Chooser fc(Fl_Native_File_Chooser::BROWSE_FILE);
         fc.title("Open Power Commander Map (.p6m / .pvm / .djm)");
@@ -1723,30 +1946,58 @@ private:
             fl_alert("Failed to open map:\n%s", err.c_str());
             return;
         }
-        current_map_ = std::move(loaded);
-        current_file_path_ = fc.filename();
-        current_table_idx_ = 0;
-        undo_stack_.clear();
-        redo_stack_.clear();
-        modified_ = false;
-        sync_map_views();
-        set_status("Opened " + current_file_path_);
+        // Never blindly clobber the table: let the user choose Import vs Replace!
+        show_import_or_load_dialog(loaded, fc.filename(), /*default_import_mode=*/(connected_ || modified_),
+                                   /*allow_export_copy=*/false, fc.filename());
+    }
+
+    void import_map_dialog() {
+        if (current_map_.devices.empty()) return;
+        Fl_Native_File_Chooser fc(Fl_Native_File_Chooser::BROWSE_FILE);
+        fc.title("Import Table / Map (.p6m / .pvm / .djm / .csv)");
+        fc.filter("Maps && CSV\t*.{p6m,pvm,djm,csv}\nPower Commander Maps\t*.{p6m,pvm,djm}\nCSV Table\t*.csv");
+        if (fc.show() != 0) return;
+
+        std::string path = fc.filename();
+        auto ends_with_ci = [](const std::string& s, const std::string& suf) {
+            if (s.size() < suf.size()) return false;
+            for (size_t i = 0; i < suf.size(); ++i) {
+                char a = static_cast<char>(std::tolower(static_cast<unsigned char>(s[s.size() - suf.size() + i])));
+                char b = static_cast<char>(std::tolower(static_cast<unsigned char>(suf[i])));
+                if (a != b) return false;
+            }
+            return true;
+        };
+
+        if (ends_with_ci(path, ".csv")) {
+            std::ifstream ifs(path);
+            if (!ifs) { fl_alert("Failed to open %s", path.c_str()); return; }
+            std::string csv((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            push_undo();
+            std::string err;
+            if (!import_table_csv(current_map_.devices[0], current_table_idx_, csv, err)) {
+                undo_stack_.pop_back();
+                fl_alert("CSV import failed:\n%s", err.c_str());
+                return;
+            }
+            modified_ = true;
+            sync_map_views();
+            set_status("Imported CSV values into active table from " + path + " (Ctrl+Z to undo).");
+            return;
+        }
+
+        PvmFile loaded;
+        std::string err;
+        if (!load_pvm_file(path, loaded, err) || loaded.devices.empty()) {
+            fl_alert("Failed to load map for import:\n%s", err.c_str());
+            return;
+        }
+        show_import_or_load_dialog(loaded, path, /*default_import_mode=*/true,
+                                   /*allow_export_copy=*/false, path);
     }
 
     static PvmFile load_local_default_or_starter() {
-        static const char* kCandidates[] = {
-            "default.p6m", "default.djm", "default.pvm",
-            "M410-001.p6m", "M410-001.djm",
-            "../M410-001.djm", "../default.p6m"
-        };
-        for (const char* path : kCandidates) {
-            PvmFile f;
-            std::string err;
-            if (load_pvm_file(path, f, err) && !f.devices.empty()) {
-                return f;
-            }
-        }
-        return create_fz6_default_map();
+        return load_fz6_base_map();
     }
 
     void save_map_dialog() {
@@ -1766,14 +2017,11 @@ private:
         set_status("Saved map to " + current_file_path_);
     }
 
-    void load_fz6_starter() {
-        current_map_ = load_local_default_or_starter();
-        current_table_idx_ = 0;
-        undo_stack_.clear();
-        redo_stack_.clear();
-        modified_ = false;
-        sync_map_views();
-        set_status("Loaded Yamaha FZ6 default map.");
+    void open_base_map_dialog() {
+        std::string src_label;
+        PvmFile base_map = load_fz6_base_map(&src_label);
+        show_import_or_load_dialog(base_map, src_label, /*default_import_mode=*/true,
+                                   /*allow_export_copy=*/true, "");
     }
 
     void load_compare_dialog() {

@@ -189,7 +189,21 @@ bool build_fram_map_blobs(const PvmDeviceMap& dev, uint32_t table_list_addr,
 std::string export_table_csv(const PvmDeviceMap& dev, size_t table_idx);
 bool import_table_csv(PvmDeviceMap& dev, size_t table_idx, const std::string& csv, std::string& err);
 
+// Non-destructive table import helpers (preserves target device metadata & other tables).
+// Resample source table values onto target table's exact RPM/TPS axes via 2D bilinear interpolation.
+bool resample_table_onto(const PvmDeviceMap& src_dev, size_t src_table_idx,
+                         PvmDeviceMap& dst_dev, size_t dst_table_idx,
+                         bool enforce_ex_limits, std::string& err);
+
+// Copy source table's exact axes and cell values into target table slot (preserving other tables & map_type).
+bool replace_table_with_source(const PvmDeviceMap& src_dev, size_t src_table_idx,
+                               PvmDeviceMap& dst_dev, size_t dst_table_idx,
+                               bool enforce_ex_limits, std::string& err);
+
 // Create a realistic Yamaha FZ6 (2004-2009) PC6-22014 starter map (Fuel + Ignition + Base tables).
 PvmFile create_fz6_default_map();
+
+// Load user's local/embedded FZ6 base map (M410-001 / default.p6m / default.djm) or fallback starter map.
+PvmFile load_fz6_base_map(std::string* out_source_label = nullptr);
 
 } // namespace openpc6

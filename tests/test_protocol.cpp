@@ -252,11 +252,45 @@ static void test_simulator_end_to_end() {
     std::cout << "[PASS] test_simulator_end_to_end\n";
 }
 
+static void test_table_resample_and_import() {
+    PvmFile dst = create_fz6_default_map();
+    PvmFile src = create_fz6_default_map();
+
+    // Build a coarser 2x2 source grid: TPS {0, 100}, RPM {1000, 11000}
+    src.devices[0].axes[0].values = {0.0f, 100.0f};
+    src.devices[0].axes[1].values = {1000.0f, 11000.0f};
+    auto& st = src.devices[0].tables[0];
+    st.nx = 2;
+    st.ny = 2;
+    st.values = {0.0f, 20.0f, 10.0f, 30.0f}; // f(tps, rpm) = 0.2*tps + 10*(rpm-1000)/10000
+
+    std::string err;
+    assert(resample_table_onto(src.devices[0], 0, dst.devices[0], 0, false, err));
+    // Target axes stay intact (10 TPS cols x 28 RPM rows) and map_type stays 22014
+    const auto& dt = dst.devices[0].tables[0];
+    assert(dst.devices[0].map_type == 22014);
+    assert(dt.nx == 10 && dt.ny == 28);
+    // Check midpoint: TPS=60% (col 7), RPM=6000 (row 10) -> 0.2*60 + 5 = 17
+    assert(std::fabs(dt.values[10 * dt.nx + 7] - 17.0f) < 0.01f);
+    // Check EX clamp mode caps +30 -> +15
+    assert(resample_table_onto(src.devices[0], 0, dst.devices[0], 0, true, err));
+    assert(std::fabs(dt.values[20 * dt.nx + 9] - 15.0f) < 0.01f);
+
+    // Check replace_table_with_source replaces axes + values on active table without clobbering table 1
+    assert(replace_table_with_source(src.devices[0], 0, dst.devices[0], 0, false, err));
+    assert(dst.devices[0].tables[0].nx == 2 && dst.devices[0].tables[0].ny == 2);
+    assert(dst.devices[0].tables[1].nx == 10 && dst.devices[0].tables[1].ny == 28);
+    assert(std::fabs(dst.devices[0].tables[0].values[3] - 30.0f) < 0.01f);
+
+    std::cout << "[PASS] test_table_resample_and_import\n";
+}
+
 int main() {
     test_usbv3_framing();
     test_ds8_codec();
     test_p6m_pvm_roundtrip();
     test_simulator_end_to_end();
+    test_table_resample_and_import();
     std::cout << "All OpenPC6 protocol and file format tests passed!\n";
     return 0;
 }

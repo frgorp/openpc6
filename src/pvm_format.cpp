@@ -1,4 +1,17 @@
 #include "pvm_format.hpp"
+#if defined(__has_include)
+#  if __has_include("local_base_map.hpp")
+#    include "local_base_map.hpp"
+#  endif
+#endif
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#elif defined(__linux__)
+#  include <unistd.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -1173,6 +1186,214 @@ bool import_table_csv(PvmDeviceMap& dev, size_t table_idx, const std::string& cs
         }
     }
     return true;
+}
+
+namespace {
+
+float clamp_imported_value(const PvmDeviceMap& dst_dev, const PvmTable& dst_tbl, float v, bool enforce_ex_limits) {
+    bool is_ign = (dst_tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment) ||
+                   dst_tbl.table_class == static_cast<uint8_t>(PvmTableClass::BaseIgnitionAdjustment));
+    bool is_afr = (dst_tbl.table_class == static_cast<uint8_t>(PvmTableClass::AutoTuneTargetAFR));
+    if (is_afr) {
+        return std::round(std::clamp(v, 10.0f, 18.0f) * 10.0f) / 10.0f;
+    }
+    if (enforce_ex_limits) {
+        if (is_ign) return std::round(std::clamp(v, dst_dev.max_ign_retard, dst_dev.max_ign_advance));
+        return std::round(std::clamp(v, dst_dev.max_fuel_enleanment, dst_dev.max_fuel_enrichment));
+    }
+    if (is_ign) return std::round(std::clamp(v, -25.0f, 25.0f));
+    return std::round(std::clamp(v, -100.0f, 250.0f));
+}
+
+// Find bracketing indices (i0, i1) and blend factor t in [0, 1] along a monotonic axis.
+void axis_bracket(const std::vector<float>& ax, float q, size_t& i0, size_t& i1, float& t) {
+    if (ax.empty()) { i0 = i1 = 0; t = 0.0f; return; }
+    if (ax.size() == 1 || q <= ax.front()) { i0 = i1 = 0; t = 0.0f; return; }
+    if (q >= ax.back()) { i0 = i1 = ax.size() - 1; t = 0.0f; return; }
+    for (size_t i = 0; i + 1 < ax.size(); ++i) {
+        float a = ax[i], b = ax[i + 1];
+        if (q >= a && q <= b) {
+            i0 = i;
+            i1 = i + 1;
+            t = (b > a) ? (q - a) / (b - a) : 0.0f;
+            return;
+        }
+    }
+    i0 = i1 = ax.size() - 1;
+    t = 0.0f;
+}
+
+std::string get_executable_dir() {
+#ifdef _WIN32
+    char buf[MAX_PATH]{};
+    DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        std::string p(buf, n);
+        auto pos = p.find_last_of("\\/");
+        if (pos != std::string::npos) return p.substr(0, pos + 1);
+    }
+#elif defined(__linux__)
+    char buf[4096]{};
+    ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0) {
+        std::string p(buf, static_cast<size_t>(n));
+        auto pos = p.find_last_of('/');
+        if (pos != std::string::npos) return p.substr(0, pos + 1);
+    }
+#endif
+    return "";
+}
+
+} // namespace
+
+bool resample_table_onto(const PvmDeviceMap& src_dev, size_t src_table_idx,
+                         PvmDeviceMap& dst_dev, size_t dst_table_idx,
+                         bool enforce_ex_limits, std::string& err) {
+    if (src_table_idx >= src_dev.tables.size()) { err = "Invalid source table index"; return false; }
+    if (dst_table_idx >= dst_dev.tables.size()) { err = "Invalid target table index"; return false; }
+
+    const auto& src = src_dev.tables[src_table_idx];
+    auto& dst = dst_dev.tables[dst_table_idx];
+    if (src.x_axis_index < 0 || static_cast<size_t>(src.x_axis_index) >= src_dev.axes.size()) {
+        err = "Source table missing X axis"; return false;
+    }
+    if (dst.x_axis_index < 0 || static_cast<size_t>(dst.x_axis_index) >= dst_dev.axes.size()) {
+        err = "Target table missing X axis"; return false;
+    }
+    const auto& sx = src_dev.axes[src.x_axis_index].values;
+    const auto& dx = dst_dev.axes[dst.x_axis_index].values;
+    if (sx.size() != src.nx || dx.size() != dst.nx || src.nx == 0 || dst.nx == 0) {
+        err = "Invalid X axis dimensions"; return false;
+    }
+
+    auto src_at = [&](size_t y, size_t x) -> float {
+        size_t idx = y * src.nx + x;
+        return idx < src.values.size() ? src.values[idx] : 0.0f;
+    };
+
+    dst.values.resize(dst.nx * dst.ny, 0.0f);
+    bool src_2d = (src.dimension == 1 && src.y_axis_index >= 0 &&
+                   static_cast<size_t>(src.y_axis_index) < src_dev.axes.size() && src.ny > 0);
+    bool dst_2d = (dst.dimension == 1 && dst.y_axis_index >= 0 &&
+                   static_cast<size_t>(dst.y_axis_index) < dst_dev.axes.size() && dst.ny > 0);
+
+    if (src_2d && dst_2d) {
+        const auto& sy = src_dev.axes[src.y_axis_index].values;
+        const auto& dy = dst_dev.axes[dst.y_axis_index].values;
+        for (size_t y = 0; y < dst.ny; ++y) {
+            size_t y0 = 0, y1 = 0;
+            float ty = 0.0f;
+            axis_bracket(sy, dy[y], y0, y1, ty);
+            for (size_t x = 0; x < dst.nx; ++x) {
+                size_t x0 = 0, x1 = 0;
+                float tx = 0.0f;
+                axis_bracket(sx, dx[x], x0, x1, tx);
+                float v00 = src_at(y0, x0), v01 = src_at(y0, x1);
+                float v10 = src_at(y1, x0), v11 = src_at(y1, x1);
+                float top = v00 + (v01 - v00) * tx;
+                float bot = v10 + (v11 - v10) * tx;
+                float v = top + (bot - top) * ty;
+                dst.values[y * dst.nx + x] = clamp_imported_value(dst_dev, dst, v, enforce_ex_limits);
+            }
+        }
+    } else {
+        for (size_t y = 0; y < dst.ny; ++y) {
+            for (size_t x = 0; x < dst.nx; ++x) {
+                size_t x0 = 0, x1 = 0;
+                float tx = 0.0f;
+                axis_bracket(sx, dx[x], x0, x1, tx);
+                float v = src_at(0, x0) + (src_at(0, x1) - src_at(0, x0)) * tx;
+                dst.values[y * dst.nx + x] = clamp_imported_value(dst_dev, dst, v, enforce_ex_limits);
+            }
+        }
+    }
+    return true;
+}
+
+bool replace_table_with_source(const PvmDeviceMap& src_dev, size_t src_table_idx,
+                               PvmDeviceMap& dst_dev, size_t dst_table_idx,
+                               bool enforce_ex_limits, std::string& err) {
+    if (src_table_idx >= src_dev.tables.size()) { err = "Invalid source table index"; return false; }
+    if (dst_table_idx >= dst_dev.tables.size()) { err = "Invalid target table index"; return false; }
+
+    const auto& src = src_dev.tables[src_table_idx];
+    auto& dst = dst_dev.tables[dst_table_idx];
+    if (src.x_axis_index < 0 || static_cast<size_t>(src.x_axis_index) >= src_dev.axes.size()) {
+        err = "Source table missing X axis"; return false;
+    }
+
+    auto find_or_add_axis = [&](const PvmAxis& ax) -> int {
+        for (size_t i = 0; i < dst_dev.axes.size(); ++i) {
+            if (dst_dev.axes[i].channel == ax.channel && dst_dev.axes[i].values == ax.values) {
+                return static_cast<int>(i);
+            }
+        }
+        dst_dev.axes.push_back(ax);
+        return static_cast<int>(dst_dev.axes.size() - 1);
+    };
+
+    dst.x_axis_index = find_or_add_axis(src_dev.axes[src.x_axis_index]);
+    dst.nx = src.nx;
+    if (src.dimension == 1 && src.y_axis_index >= 0 && static_cast<size_t>(src.y_axis_index) < src_dev.axes.size()) {
+        dst.dimension = 1;
+        dst.y_axis_index = find_or_add_axis(src_dev.axes[src.y_axis_index]);
+        dst.ny = src.ny;
+    } else {
+        dst.dimension = 0;
+        dst.y_axis_index = -1;
+        dst.ny = 1;
+    }
+    dst.values.resize(src.values.size());
+    for (size_t i = 0; i < src.values.size(); ++i) {
+        dst.values[i] = clamp_imported_value(dst_dev, dst, src.values[i], enforce_ex_limits);
+    }
+    return true;
+}
+
+PvmFile load_fz6_base_map(std::string* out_source_label) {
+    const std::string exe_dir = get_executable_dir();
+    static const char* kNames[] = {
+        "default.p6m", "default.djm", "default.pvm",
+        "M410-001.p6m", "M410-001.djm"
+    };
+
+    std::vector<std::string> candidates;
+    if (!exe_dir.empty()) {
+        for (const char* n : kNames) candidates.push_back(exe_dir + n);
+    }
+    for (const char* n : kNames) candidates.push_back(n);
+    candidates.push_back("../M410-001.djm");
+    candidates.push_back("../default.p6m");
+
+    for (const auto& path : candidates) {
+        PvmFile f;
+        std::string err;
+        if (load_pvm_file(path, f, err) && !f.devices.empty()) {
+            if (f.devices[0].map_type == 157 || f.devices[0].map_type == 0) {
+                f.devices[0].map_type = 22014; // Ready for PC6-22014
+            }
+            if (out_source_label) *out_source_label = path;
+            return f;
+        }
+    }
+
+#ifdef OPENPC6_HAS_LOCAL_BASE_MAP
+    {
+        std::vector<uint8_t> raw(kLocalBaseMapBytes, kLocalBaseMapBytes + kLocalBaseMapSize);
+        PvmFile f;
+        std::string err;
+        if (parse_pvm_bytes(raw, f, err) && !f.devices.empty()) {
+            if (f.devices[0].map_type == 157 || f.devices[0].map_type == 0) {
+                f.devices[0].map_type = 22014;
+            }
+            if (out_source_label) *out_source_label = std::string("Embedded Base Map (") + kLocalBaseMapName + ")";
+            return f;
+        }
+    }
+#endif
+
+    if (out_source_label) *out_source_label = "Built-in FZ6 Starter Map";
+    return create_fz6_default_map();
 }
 
 PvmFile create_fz6_default_map() {

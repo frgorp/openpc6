@@ -17,9 +17,12 @@ FLTK_COMMON_FLAGS := -DCMAKE_BUILD_TYPE=Release \
 	-DFLTK_OPTION_PRINT_SUPPORT=OFF -DFLTK_OPTION_SVG=OFF \
 	-DFLTK_USE_SYSTEM_LIBPNG=OFF -DFLTK_USE_SYSTEM_LIBJPEG=OFF -DFLTK_USE_SYSTEM_ZLIB=OFF
 
-.PHONY: all linux win64 test clean
+.PHONY: all linux win64 test clean local-base-map
 
 all: linux
+
+local-base-map:
+	@python3 -c 'import pathlib; cands=[pathlib.Path(p) for p in ("default.p6m","default.djm","M410-001.djm","../M410-001.djm")]; src=next((p for p in cands if p.is_file()), None); dst=pathlib.Path("src/local_base_map.hpp"); data=src.read_bytes() if src else None; hdr=("// Auto-generated local base map (gitignored)\n#pragma once\n#include <cstddef>\n#include <cstdint>\n#define OPENPC6_HAS_LOCAL_BASE_MAP 1\ninline constexpr const char* kLocalBaseMapName = \"" + src.name + "\";\ninline constexpr uint8_t kLocalBaseMapBytes[] = {" + ",".join(str(b) for b in data) + "};\ninline constexpr size_t kLocalBaseMapSize = sizeof(kLocalBaseMapBytes);\n") if data else None; (dst.write_text(hdr) if hdr and (not dst.exists() or dst.read_text()!=hdr) else None)'
 
 $(FLTK_LINUX_DIR)/lib/libfltk.a:
 	@if [ ! -d "$(FLTK_SRC)" ]; then \
@@ -41,7 +44,7 @@ $(FLTK_WIN64_DIR)/lib/libfltk.a:
 
 linux: build/openpc6
 
-build/openpc6: $(SRCS) $(FLTK_LINUX_DIR)/lib/libfltk.a
+build/openpc6: local-base-map $(SRCS) $(FLTK_LINUX_DIR)/lib/libfltk.a
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -Isrc -I$(FLTK_SRC) -I$(FLTK_LINUX_DIR) $(SRCS) \
 		$(FLTK_LINUX_DIR)/lib/libfltk.a -lX11 -lm -ldl -pthread $(LDFLAGS) -s -o build/openpc6
@@ -49,7 +52,7 @@ build/openpc6: $(SRCS) $(FLTK_LINUX_DIR)/lib/libfltk.a
 
 win64: build/openpc6.exe
 
-build/openpc6.exe: $(SRCS) $(FLTK_WIN64_DIR)/lib/libfltk.a
+build/openpc6.exe: local-base-map $(SRCS) $(FLTK_WIN64_DIR)/lib/libfltk.a
 	@mkdir -p build
 	$(WIN_CXX) $(CXXFLAGS) -DNOMINMAX -Isrc -I$(FLTK_SRC) -I$(FLTK_WIN64_DIR) $(SRCS) \
 		$(FLTK_WIN64_DIR)/lib/libfltk.a \
