@@ -42,7 +42,8 @@ Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0
   - 24-second multi-channel strip chart + 1-click CSV data logger
 - **Device & Feature Configuration**:
   - TPS Calibration (live voltage readout + 1-click Closed 0% and WOT 100% capture)
-  - Accelerator Pump, Quick Shifter (per-gear kill times), Launch Control, Clear Errors
+  - Accelerator Pump (with 1-click **FZ6 Smooth Preset**), Quick Shifter (per-gear kill times), Launch Control, Clear Errors
+  - **Flash Dump & Custom Firmware Flashing**: Read-only full Flash backup (`.bin`) and Bootloader (`PID 0x0503`) custom firmware programming (`.bin` / Motorola S-Record `.s19`/`.rec`), with strict `< 0x6000` bootloader sector protection and read-modify-write preservation of RW/manufacturing Flash sectors.
 - **Built-in Yamaha FZ6 `PC6-22014` Hardware Simulator** (`--sim` or `[SIM]` in the device dropdown) for safe offline testing.
 - **USB V3 Wire Trace & Raw Flash/FRAM Hex Inspector** (see [PROTOCOL.md](PROTOCOL.md)).
 
@@ -95,6 +96,8 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ./build/openpc6 write-map tuned_fz6.p6m
 ./build/openpc6 inspect M410-001.djm
 ./build/openpc6 convert M410-001.djm fz6_converted.p6m
+./build/openpc6 dump-flash pc6_flash_backup.bin
+./build/openpc6 flash-firmware custom_fw.s19
 ./build/openpc6 live
 
 # Tip: place any local default.p6m or default.djm next to openpc6 to auto-load it on startup.

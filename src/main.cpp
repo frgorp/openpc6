@@ -6,7 +6,9 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -57,6 +59,12 @@ Usage:
 
   openpc6 live [--sim] [--count 20]
       Stream live RPM, TPS, AFR, Gear, Duty Cycle, and Fuel Adjustment in the terminal.
+
+  openpc6 dump-flash <out.bin> [--sim] [--addr 0x0] [--len 0x80000]
+      Read-only backup of the connected Power Commander's Flash memory to a raw .bin file.
+
+  openpc6 flash-firmware <in.bin|.s19|.rec> [--sim] [--base 0x0] [--encrypted 0|1]
+      Erase and flash a custom firmware image via Bootloader (PID 0x0503); protects bootloader < 0x6000.
 )";
 }
 
@@ -96,7 +104,8 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "probe" || cmd == "inspect" || cmd == "convert" || cmd == "info" ||
-        cmd == "read-map" || cmd == "write-map" || cmd == "live") {
+        cmd == "read-map" || cmd == "write-map" || cmd == "live" ||
+        cmd == "dump-flash" || cmd == "flash-firmware") {
 #ifdef _WIN32
         attach_parent_console_if_needed();
 #endif
@@ -162,10 +171,14 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (cmd == "info" || cmd == "read-map" || cmd == "write-map" || cmd == "live") {
+    if (cmd == "info" || cmd == "read-map" || cmd == "write-map" || cmd == "live" ||
+        cmd == "dump-flash" || cmd == "flash-firmware") {
         bool use_sim = false;
         bool enforce_limits = false;
         int live_count = 20;
+        uint32_t flash_addr = 0;
+        uint32_t flash_len = 0;
+        int enc_mode = -1;
         std::string file_arg;
         for (int i = arg_start; i < argc; ++i) {
             std::string a = argv[i];
@@ -173,12 +186,104 @@ int main(int argc, char** argv) {
             else if (a == "--ex-limits") enforce_limits = true;
             else if (a == "--no-limit-clamp") enforce_limits = false;
             else if (a == "--count" && i + 1 < argc) live_count = std::stoi(argv[++i]);
+            else if ((a == "--addr" || a == "--base") && i + 1 < argc) flash_addr = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
+            else if (a == "--len" && i + 1 < argc) flash_len = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
+            else if (a == "--encrypted" && i + 1 < argc) enc_mode = std::stoi(argv[++i]);
             else if (file_arg.empty() && a[0] != '-') file_arg = a;
         }
 
         auto session = connect_cli(use_sim);
         if (!session) return 1;
         Pc6Client client(*session);
+
+        if (cmd == "dump-flash") {
+            if (file_arg.empty()) { std::cerr << "Usage: openpc6 dump-flash <out.bin> [--sim] [--addr 0x0] [--len 0x80000]\n"; return 1; }
+            SystemBootInfo boot;
+            std::string err;
+            if (!client.get_boot_info(boot, err)) {
+                std::cerr << "GetBootInfo failed: " << err << "\n";
+                return 1;
+            }
+            uint32_t len = flash_len > 0 ? flash_len : (boot.flash_size > 0 && boot.flash_size <= 0x200000u ? boot.flash_size : 0x80000u);
+            std::cout << "Dumping Flash [0x" << std::hex << flash_addr << " .. 0x" << (flash_addr + len - 1) << std::dec
+                      << "] (" << (len / 1024) << " KB)...\n";
+            std::vector<uint8_t> data;
+            int last_pct = -10;
+            if (!client.dump_flash(flash_addr, len, data, err, [&](int pct, const std::string&) {
+                    if (pct >= last_pct + 10 || pct == 100) {
+                        std::cout << "  " << pct << "%\n" << std::flush;
+                        last_pct = pct;
+                    }
+                })) {
+                std::cerr << "Dump flash failed: " << err << "\n";
+                return 1;
+            }
+            std::ofstream ofs(file_arg, std::ios::binary);
+            if (!ofs) { std::cerr << "Failed to open " << file_arg << " for writing\n"; return 1; }
+            ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+            std::cout << "Saved " << data.size() << " bytes to " << file_arg << "\n";
+            return 0;
+        }
+
+        if (cmd == "flash-firmware") {
+            if (file_arg.empty()) { std::cerr << "Usage: openpc6 flash-firmware <in.bin|.s19|.rec> [--sim] [--base 0x0] [--encrypted 0|1]\n"; return 1; }
+            std::vector<FirmwareRegion> regions;
+            std::string err;
+            if (!load_firmware_file(file_arg, flash_addr, regions, err)) {
+                std::cerr << "Load firmware failed: " << err << "\n";
+                return 1;
+            }
+            bool already_boot = (!session->is_simulator() && session->device_pid() == PID_BOOT);
+            std::vector<Pc6Client::PreparedFlashSector> plan;
+            if (!client.prepare_flash_plan(regions, !already_boot, plan, err)) {
+                std::cerr << "Prepare flash plan failed: " << err << "\n";
+                return 1;
+            }
+            std::cout << "Prepared " << plan.size() << " writable Flash sector(s) (bootloader < 0x6000 protected).\n";
+            if (!already_boot) {
+                std::cout << "Entering Bootloader mode (0x0027)...\n";
+                client.run_boot_mode(err);
+            }
+
+            std::unique_ptr<UsbV3Session> boot_sess;
+            Pc6Client* active_client = &client;
+            if (!session->is_simulator() && !already_boot) {
+                session->close();
+                session.reset();
+                std::unique_ptr<IHidTransport> boot_tr;
+                for (int attempt = 0; attempt < 50; ++attempt) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    for (const auto& d : enumerate_dynojet_devices()) {
+                        if (d.pid == PID_BOOT) {
+                            boot_tr = open_hid_device(d, err);
+                            if (boot_tr) break;
+                        }
+                    }
+                    if (boot_tr) break;
+                }
+                if (!boot_tr) {
+                    std::cerr << "Timed out waiting for Dynojet Bootloader (PID 0x0503).\n";
+                    return 1;
+                }
+                boot_sess = std::make_unique<UsbV3Session>(std::move(boot_tr));
+                active_client = new Pc6Client(*boot_sess);
+            }
+
+            int last_pct = -10;
+            bool ok = active_client->execute_flash_plan(plan, enc_mode, true, err, [&](int pct, const std::string& st) {
+                if (pct >= last_pct + 10 || pct == 100) {
+                    std::cout << "  [" << pct << "%] " << st << "\n" << std::flush;
+                    last_pct = pct;
+                }
+            });
+            if (active_client != &client) delete active_client;
+            if (!ok) {
+                std::cerr << "Flash firmware failed: " << err << "\n";
+                return 1;
+            }
+            std::cout << "Firmware flashed and rebooted to Main Application.\n";
+            return 0;
+        }
 
         DeviceSummary sum;
         std::string err;

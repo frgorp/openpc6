@@ -391,7 +391,7 @@ std::unique_ptr<IHidTransport> open_hid_device(const HidDeviceInfo&, std::string
 class Fz6Pc6Simulator final : public IHidTransport {
 public:
     Fz6Pc6Simulator() : start_time_(std::chrono::steady_clock::now()) {
-        flash_.assign(0x28000, 0xFF);
+        flash_.assign(0x80000, 0xFF); // 512 KB LPC23xx Flash (0x00000..0x7FFFF)
         fram_.assign(0x8000, 0x00);
 
         // 1. Manufacturing @ Flash 0x20000 (24B) & 0x6100 (32B)
@@ -588,6 +588,39 @@ private:
         rep.route = req.route;
         rep.command = req.command;
 
+        if (req.command == static_cast<uint16_t>(BootUsbCommand::RunMain)) {
+            boot_mode_ = false; rep.data = {0}; enqueue_reply(rep); return;
+        }
+        if (req.command == static_cast<uint16_t>(BootUsbCommand::ResetHash)) {
+            rep.data = {0}; enqueue_reply(rep); return;
+        }
+        if (req.command == static_cast<uint16_t>(BootUsbCommand::EraseSector)) {
+            if (!boot_mode_ || req.data.size() != 1) { rep.data = {1}; enqueue_reply(rep); return; }
+            uint8_t sec = req.data[0];
+            const auto& sectors = get_pc6_flash_sectors();
+            if (sec < 6 || sec >= sectors.size()) { rep.data = {1}; enqueue_reply(rep); return; }
+            const auto& s = sectors[sec];
+            if (s.address + s.size <= flash_.size()) {
+                std::memset(flash_.data() + s.address, 0xFF, s.size);
+                rep.data = {0};
+            } else {
+                rep.data = {1};
+            }
+            enqueue_reply(rep); return;
+        }
+        if (req.command == static_cast<uint16_t>(BootUsbCommand::WriteFlash) ||
+            req.command == static_cast<uint16_t>(BootUsbCommand::WriteFlashEncrypted)) {
+            if (!boot_mode_ || req.data.size() < 6) { rep.data = {1}; enqueue_reply(rep); return; }
+            uint32_t off = rd_le32(&req.data[0]);
+            uint16_t len = rd_le16(&req.data[4]);
+            if (off < 0x6000u || req.data.size() < 6u + len || static_cast<uint64_t>(off) + len > flash_.size()) {
+                rep.data = {1}; enqueue_reply(rep); return;
+            }
+            std::memcpy(flash_.data() + off, req.data.data() + 6, len);
+            rep.data = {0};
+            enqueue_reply(rep); return;
+        }
+
         switch (static_cast<MainUsbCommand>(req.command)) {
             case MainUsbCommand::GetBootInfo: {
                 rep.data.assign(33, 0);
@@ -595,11 +628,11 @@ private:
                 wr_le32(b + 0, 61);         // BoardID::PC6
                 wr_le32(b + 4, 2);          // HW rev 2
                 b[8] = 0; b[9] = 1; b[10] = 2; b[11] = 1; // Bootloader 1.2.1.0
-                wr_le32(b + 12, 0x200000);  // Flash 2MB
+                wr_le32(b + 12, 0x80000);   // Flash 512KB (27 sectors 0x00000..0x7CFFF)
                 wr_le32(b + 16, 0x8000);    // FRAM 32KB
                 wr_le32(b + 20, 0x5000);    // DefaultAddressTable
-                wr_le32(b + 24, 0x10000);
-                wr_le32(b + 28, 0x1F0000);
+                wr_le32(b + 24, 0x28000);   // MainAppStart (Sector 12)
+                wr_le32(b + 28, 0x7CFFF);   // MainAppEnd (Sector 26)
                 break;
             }
             case MainUsbCommand::GetFirmwareInfo: {
@@ -642,6 +675,8 @@ private:
                 rep.data = {0};
                 break;
             }
+            case MainUsbCommand::RunBoot:
+                boot_mode_ = true; rep.data = {0}; break;
             case MainUsbCommand::EnterEditMode:
                 edit_mode_ = true; rep.data = {0}; break;
             case MainUsbCommand::ExitEditMode:
@@ -711,6 +746,7 @@ private:
 
     bool open_ = true;
     bool edit_mode_ = false;
+    bool boot_mode_ = false;
     std::vector<uint8_t> flash_;
     std::vector<uint8_t> fram_;
     std::chrono::steady_clock::time_point start_time_;

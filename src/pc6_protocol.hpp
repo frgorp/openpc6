@@ -3,6 +3,7 @@
 #include "usbv3.hpp"
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,35 @@ enum class MainUsbCommand : uint16_t {
     EnterEditMode    = 0x5002,
     ExitEditMode     = 0x5003,
 };
+
+// Exact Dynojet BootUsbCommand opcodes (verified from DJ.Devices.PC5.dll).
+enum class BootUsbCommand : uint16_t {
+    RunMain             = 0x0021,
+    WriteFlash          = 0x0022,
+    EraseSector         = 0x0023,
+    ResetHash           = 0x0100,
+    WriteFlashEncrypted = 0x0101,
+};
+
+struct FlashSector {
+    uint8_t index = 0;
+    uint32_t address = 0;
+    uint32_t size = 0;
+    uint8_t access = 0; // 1=ReadOnly/Bootloader (<0x6000), 0=RW (RMW), 2=App/WriteOnly (>=0x28000)
+};
+
+struct FirmwareRegion {
+    uint32_t address = 0;
+    std::vector<uint8_t> data;
+};
+
+// Exact 27-sector Flash layout from BaseDevice::GetAvailableMemory (0x000000..0x07CFFF).
+const std::vector<FlashSector>& get_pc6_flash_sectors();
+int flash_sector_for_address(uint32_t addr);
+
+// Load a firmware file: auto-detects Motorola S-Record (.s19/.srec/.rec) or raw binary (.bin).
+bool load_firmware_file(const std::string& path, uint32_t raw_base_addr,
+                        std::vector<FirmwareRegion>& out_regions, std::string& err);
 
 struct SystemBootInfo {
     uint32_t board_id = 0; // 61 (0x3D) = PC6, 1 = PC5
@@ -267,6 +297,36 @@ public:
     bool write_accel_pump(const AccelPumpConfig& cfg, std::string& err);
     bool write_quick_shift(const QuickShiftConfig& cfg, std::string& err);
     bool write_launch_control(const LaunchControlConfig& cfg, std::string& err);
+
+    // Firmware dump & bootloader flashing (verified from BaseBootUsbDriver / BaseDevice).
+    using ProgressCallback = std::function<void(int pct, const std::string& stage)>;
+    bool dump_flash(uint32_t start_addr, uint32_t length, std::vector<uint8_t>& out,
+                    std::string& err, ProgressCallback progress = nullptr);
+    bool run_boot_mode(std::string& err);
+    bool run_main_app(std::string& err);
+    bool erase_flash_sector(uint8_t sector_index, std::string& err);
+    bool reset_flash_hash(uint8_t encryption_type, std::string& err);
+    bool write_flash_memory(uint32_t addr, const std::vector<uint8_t>& data,
+                            bool encrypted, std::string& err, ProgressCallback progress = nullptr);
+
+    // Prepared sector-aligned flash plan (protects <0x6000; RMWs RW sectors 6..11).
+    struct PreparedFlashSector {
+        uint8_t sector_index = 0;
+        uint32_t address = 0;
+        std::vector<uint8_t> data; // Full sector image (4KB or 32KB)
+    };
+    bool prepare_flash_plan(const std::vector<FirmwareRegion>& regions,
+                            bool can_read_existing_rw,
+                            std::vector<PreparedFlashSector>& out_sectors,
+                            std::string& err,
+                            ProgressCallback progress = nullptr);
+
+    // Execute erase + write + optional RunMain on an active bootloader session (PID 0x0503 or simulator).
+    bool execute_flash_plan(const std::vector<PreparedFlashSector>& sectors,
+                            int encryption_mode, // -1=plain 0x0022, 0=Generic, 1=Specific
+                            bool reboot_to_main,
+                            std::string& err,
+                            ProgressCallback progress = nullptr);
 
 private:
     UsbV3Session& session_;

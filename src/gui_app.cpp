@@ -32,6 +32,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace openpc6 {
@@ -602,6 +603,18 @@ private:
         hw_hdr->labelsize(11);
         hw_hdr->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
 
+        auto* btn_dump_flash = new Fl_Button(X + W - pad - 486, Y + pad + 5, 112, 24, "Dump Flash...");
+        style_button(btn_dump_flash, rgb(30, 74, 52));
+        btn_dump_flash->callback([](Fl_Widget*, void* u) {
+            static_cast<StudioWindow*>(u)->dump_flash_dialog();
+        }, this);
+
+        auto* btn_flash_fw = new Fl_Button(X + W - pad - 368, Y + pad + 5, 132, 24, "Flash Firmware...");
+        style_button(btn_flash_fw, rgb(146, 64, 14));
+        btn_flash_fw->callback([](Fl_Widget*, void* u) {
+            static_cast<StudioWindow*>(u)->flash_firmware_dialog();
+        }, this);
+
         auto* btn_reload_info = new Fl_Button(X + W - pad - 230, Y + pad + 5, 108, 24, "Reload Info");
         style_button(btn_reload_info);
         btn_reload_info->callback([](Fl_Widget*, void* u) {
@@ -966,6 +979,28 @@ private:
         session_ = std::make_unique<UsbV3Session>(std::move(tr));
         client_ = std::make_unique<Pc6Client>(*session_);
 
+        if (dev.pid == PID_BOOT) {
+            // Connected directly to Dynojet Bootloader (0x0503) for recovery flashing
+            summary_ = DeviceSummary{};
+            if (!client_->get_boot_info(summary_.boot, err)) {
+                fl_alert("Connected to Bootloader endpoint, but GetBootInfo failed:\n%s", err.c_str());
+                disconnect_device();
+                return;
+            }
+            summary_.board_name = board_name_from_id(summary_.boot.board_id) + " [BOOTLOADER]";
+            connected_ = true;
+            btn_connect_->label("Disconnect");
+            btn_connect_->color(kAccentRed);
+            btn_connect_->labelcolor(kTextPrimary);
+            status_pill_->copy_label(("BOOTLOADER: " + summary_.board_name).c_str());
+            status_pill_->color(rgb(120, 62, 16));
+            status_pill_->labelcolor(kAccentAmber);
+            status_pill_->redraw();
+            populate_device_panel();
+            set_status("Connected in Bootloader mode (PID 0x0503). Use Flash Firmware... to program or recover.");
+            return;
+        }
+
         if (!client_->read_device_summary(summary_, err)) {
             fl_alert("Connected to HID endpoint, but handshake failed:\n%s", err.c_str());
             disconnect_device();
@@ -1247,6 +1282,154 @@ private:
         }
         refresh_wire_log();
         set_status("Cleared active device error flags.");
+    }
+
+    void dump_flash_dialog() {
+        if (!connected_ || !client_) { fl_message("Connect to a PC6 or Simulator first."); return; }
+        Fl_Native_File_Chooser fc(Fl_Native_File_Chooser::BROWSE_SAVE_FILE);
+        fc.title("Dump PC6 Flash Firmware Backup (.bin)");
+        fc.filter("Raw Flash Binary\t*.bin");
+        std::string preset = summary_.mfg.part_number.empty() ? "pc6_flash_backup.bin"
+                                                              : (summary_.mfg.part_number + "_flash_backup.bin");
+        fc.preset_file(preset.c_str());
+        if (fc.show() != 0) return;
+
+        uint32_t dump_len = summary_.boot.flash_size;
+        if (dump_len == 0 || dump_len > 0x200000u) dump_len = 0x80000u; // Default 512 KB
+
+        bool prev_paused = telem_paused_;
+        telem_paused_ = true;
+        std::vector<uint8_t> flash_bytes;
+        std::string err;
+        bool ok = client_->dump_flash(0, dump_len, flash_bytes, err, [this](int pct, const std::string& st) {
+            set_status(st + " (" + std::to_string(pct) + "%)");
+            Fl::check();
+        });
+        telem_paused_ = prev_paused;
+
+        if (!ok) {
+            fl_alert("Flash dump failed:\n%s", err.c_str());
+            return;
+        }
+        std::ofstream ofs(fc.filename(), std::ios::binary);
+        if (!ofs) {
+            fl_alert("Failed to open %s for writing.", fc.filename());
+            return;
+        }
+        ofs.write(reinterpret_cast<const char*>(flash_bytes.data()), static_cast<std::streamsize>(flash_bytes.size()));
+        refresh_wire_log();
+        set_status("Dumped " + std::to_string(flash_bytes.size() / 1024) + " KB Flash backup to " + std::string(fc.filename()));
+    }
+
+    void flash_firmware_dialog() {
+        if (!connected_ || !client_ || !session_) { fl_message("Connect to a PC6, Bootloader, or Simulator first."); return; }
+
+        Fl_Native_File_Chooser fc(Fl_Native_File_Chooser::BROWSE_FILE);
+        fc.title("Select Custom Firmware Image (.bin / .s19 / .srec / .rec)");
+        fc.filter("Firmware Images\t*.{bin,s19,srec,rec}");
+        if (fc.show() != 0) return;
+
+        std::string path = fc.filename();
+        std::vector<FirmwareRegion> regions;
+        std::string err;
+        // Raw .bin files default to base address 0x0 (sectors <0x6000 are automatically skipped/protected)
+        if (!load_firmware_file(path, 0x000000u, regions, err)) {
+            fl_alert("Failed to load firmware file:\n%s", err.c_str());
+            return;
+        }
+
+        bool prev_paused = telem_paused_;
+        telem_paused_ = true;
+        bool already_boot = (!session_->is_simulator() && session_->device_pid() == PID_BOOT);
+        std::vector<Pc6Client::PreparedFlashSector> plan;
+        if (!client_->prepare_flash_plan(regions, !already_boot, plan, err, [this](int pct, const std::string& st) {
+                set_status(st + " (" + std::to_string(pct) + "%)");
+                Fl::check();
+            })) {
+            telem_paused_ = prev_paused;
+            fl_alert("Failed to prepare Flash plan:\n%s", err.c_str());
+            return;
+        }
+
+        uint32_t min_addr = plan.front().address;
+        uint32_t max_end = plan.back().address + static_cast<uint32_t>(plan.back().data.size()) - 1;
+        char warn_msg[512];
+        std::snprintf(warn_msg, sizeof(warn_msg),
+                      "WARNING: Flash custom firmware to %s?\n\n"
+                      "File: %s\n"
+                      "Sectors to erase & write: %zu (0x%05X .. 0x%05X)\n"
+                      "Bootloader sectors 0..5 (< 0x6000) are PROTECTED and will NOT be touched.\n\n"
+                      "Make sure you saved a Dump Flash backup first, engine is OFF, and USB stays connected!",
+                      summary_.board_name.c_str(), path.c_str(), plan.size(), min_addr, max_end);
+
+        int confirm = fl_choice("%s", "Cancel", "Flash Firmware", nullptr, warn_msg);
+        if (confirm != 1) {
+            telem_paused_ = prev_paused;
+            set_status("Firmware flash cancelled.");
+            return;
+        }
+
+        bool is_sim = session_->is_simulator();
+        if (!already_boot) {
+            set_status("Requesting Bootloader mode (0x0027)...");
+            Fl::check();
+            client_->run_boot_mode(err);
+        }
+
+        if (!is_sim && !already_boot) {
+            // Real hardware disconnects Main App and re-enumerates as PID 0x0503 (Dynojet Bootloader)
+            client_.reset();
+            session_->close();
+            session_.reset();
+            connected_ = false;
+
+            std::unique_ptr<IHidTransport> boot_tr;
+            for (int attempt = 0; attempt < 50; ++attempt) {
+                set_status("Waiting for Dynojet Bootloader (PID 0x0503)... " + std::to_string(attempt + 1) + "/50");
+                Fl::check();
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                auto devs = enumerate_dynojet_devices();
+                for (const auto& d : devs) {
+                    if (d.pid == PID_BOOT) {
+                        boot_tr = open_hid_device(d, err);
+                        if (boot_tr) break;
+                    }
+                }
+                if (boot_tr) break;
+            }
+            if (!boot_tr) {
+                telem_paused_ = prev_paused;
+                disconnect_device();
+                fl_alert("Timed out waiting for Dynojet Bootloader (PID 0x0503).\n"
+                         "Refresh devices and reconnect to Bootloader if needed.");
+                return;
+            }
+            session_ = std::make_unique<UsbV3Session>(std::move(boot_tr));
+            client_ = std::make_unique<Pc6Client>(*session_);
+            connected_ = true;
+        }
+
+        bool ok = client_->execute_flash_plan(plan, -1, true, err, [this](int pct, const std::string& st) {
+            set_status(st + " (" + std::to_string(pct) + "%)");
+            Fl::check();
+        });
+        telem_paused_ = prev_paused;
+
+        if (!ok) {
+            fl_alert("Firmware flash failed:\n%s\n\nBootloader (<0x6000) was NOT modified — you can retry flashing.", err.c_str());
+            return;
+        }
+
+        refresh_wire_log();
+        if (!is_sim) {
+            disconnect_device();
+            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            refresh_devices();
+            fl_message("Firmware flashed successfully and rebooted to Main Application.\nClick Connect to reconnect.");
+        } else {
+            reload_device_summary();
+            set_status("Simulated firmware flash complete (" + std::to_string(plan.size()) + " sectors).");
+        }
     }
 
     // ========================================================================

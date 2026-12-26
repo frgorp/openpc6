@@ -212,6 +212,43 @@ static void test_simulator_end_to_end() {
     assert(sum2.launch_ctrl.arm_switch.input_channel == 1 && sum2.launch_ctrl.arm_switch.filter_time == 25);
     assert(sum2.launch_ctrl.activate_switch.input_channel == 2 && sum2.launch_ctrl.activate_switch.filter_time == 30);
 
+    // Dump Flash & Bootloader custom firmware flash end-to-end test
+    {
+        // 1. Dump first 0x30000 bytes (covers bootloader, DefaultAddressTable@0x5000, Serial@0x6100, Mfg@0x20000, App@0x28000)
+        std::vector<uint8_t> dump;
+        assert(client.dump_flash(0x000000u, 0x30000u, dump, err));
+        assert(dump.size() == 0x30000u);
+        assert(dump[0x5000] == 24); // DefaultAddressTable size
+
+        // 2. Build a synthetic firmware image touching protected 0x5000 (must be skipped!),
+        //    partial RW sector 6 @ 0x6200 (must RMW-preserve serial @ 0x6110!), and App sector 12 @ 0x28000
+        std::vector<FirmwareRegion> regs = {
+            {0x005000u, {0xDE, 0xAD, 0xBE, 0xEF}}, // Protected <0x6000 -> must NOT overwrite!
+            {0x006200u, {0x11, 0x22, 0x33, 0x44}}, // Partial RW sector 6 -> must preserve 0x6110 serial!
+            {0x028000u, {0xAA, 0xBB, 0xCC, 0xDD}}, // App sector 12
+        };
+        std::vector<Pc6Client::PreparedFlashSector> plan;
+        assert(client.prepare_flash_plan(regs, true, plan, err));
+        assert(plan.size() == 2); // Only sectors 6 and 12 (sector 5 skipped!)
+        assert(plan[0].sector_index == 6 && plan[1].sector_index == 12);
+
+        // Execute Bootloader sequence: RunBoot -> Erase -> Write -> RunMain
+        assert(client.run_boot_mode(err));
+        assert(client.execute_flash_plan(plan, -1, true, err));
+
+        // Verify bootloader <0x6000 untouched, serial @ 0x6110 preserved, new bytes written!
+        std::vector<uint8_t> verify_prot, verify_rw, verify_app;
+        assert(client.read_memory(0x005000u, 4, verify_prot, err));
+        assert(verify_prot[0] == 24); // Bootloader / DefaultAddressTable completely untouched!
+        assert(client.read_memory(0x006110u, 15, verify_rw, err));
+        assert(std::string(reinterpret_cast<const char*>(verify_rw.data()), 15) == "FZ6-SIM-0022014");
+        std::vector<uint8_t> verify_rw_new;
+        assert(client.read_memory(0x006200u, 4, verify_rw_new, err));
+        assert(verify_rw_new[0] == 0x11 && verify_rw_new[3] == 0x44);
+        assert(client.read_memory(0x028000u, 4, verify_app, err));
+        assert(verify_app[0] == 0xAA && verify_app[3] == 0xDD);
+    }
+
     std::cout << "[PASS] test_simulator_end_to_end\n";
 }
 

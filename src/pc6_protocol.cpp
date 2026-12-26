@@ -1,8 +1,11 @@
 #include "pc6_protocol.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <iomanip>
+#include <map>
 #include <sstream>
 
 namespace openpc6 {
@@ -899,6 +902,343 @@ bool Pc6Client::write_launch_control(const LaunchControlConfig& cfg, std::string
     if (!write_fram(addr, b, err)) return false;
     if (!clear_errors(err)) return false;
     return update_device(err);
+}
+
+// ============================================================================
+// Flash Sector Table, S-Record/Binary Loader, Dump Flash & Bootloader Flashing
+// Verified against DJ.Devices.PC5.BaseDevice & BaseBootUsbDriver.
+// ============================================================================
+
+const std::vector<FlashSector>& get_pc6_flash_sectors() {
+    // Exact 27-sector NXP LPC2368/LPC2378 512KB Flash layout from BaseDevice::GetAvailableMemory
+    static const std::vector<FlashSector> kSectors = {
+        { 0, 0x00000, 0x1000, 1}, { 1, 0x01000, 0x1000, 1}, { 2, 0x02000, 0x1000, 1},
+        { 3, 0x03000, 0x1000, 1}, { 4, 0x04000, 0x1000, 1}, { 5, 0x05000, 0x1000, 1},
+        { 6, 0x06000, 0x1000, 0}, { 7, 0x07000, 0x1000, 0},
+        { 8, 0x08000, 0x8000, 0}, { 9, 0x10000, 0x8000, 0}, {10, 0x18000, 0x8000, 0}, {11, 0x20000, 0x8000, 0},
+        {12, 0x28000, 0x8000, 2}, {13, 0x30000, 0x8000, 2}, {14, 0x38000, 0x8000, 2}, {15, 0x40000, 0x8000, 2},
+        {16, 0x48000, 0x8000, 2}, {17, 0x50000, 0x8000, 2}, {18, 0x58000, 0x8000, 2}, {19, 0x60000, 0x8000, 2},
+        {20, 0x68000, 0x8000, 2}, {21, 0x70000, 0x8000, 2},
+        {22, 0x78000, 0x1000, 2}, {23, 0x79000, 0x1000, 2}, {24, 0x7A000, 0x1000, 2},
+        {25, 0x7B000, 0x1000, 2}, {26, 0x7C000, 0x1000, 2},
+    };
+    return kSectors;
+}
+
+int flash_sector_for_address(uint32_t addr) {
+    const auto& sectors = get_pc6_flash_sectors();
+    for (const auto& s : sectors) {
+        if (addr >= s.address && addr < s.address + s.size) {
+            return static_cast<int>(s.index);
+        }
+    }
+    return -1;
+}
+
+static bool hex_byte(const char* p, uint8_t& out) {
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    int hi = nib(p[0]), lo = nib(p[1]);
+    if (hi < 0 || lo < 0) return false;
+    out = static_cast<uint8_t>((hi << 4) | lo);
+    return true;
+}
+
+bool load_firmware_file(const std::string& path, uint32_t raw_base_addr,
+                        std::vector<FirmwareRegion>& out_regions, std::string& err) {
+    out_regions.clear();
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) { err = "Failed to open firmware file: " + path; return false; }
+    std::vector<uint8_t> raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    if (raw.empty()) { err = "Firmware file is empty"; return false; }
+
+    // Detect Motorola S-Record (.s19/.srec/.rec): starts with 'S' + digit '0'..'9' and mostly ASCII
+    bool looks_srec = (raw.size() >= 10 && raw[0] == 'S' && std::isdigit(raw[1]));
+    if (looks_srec) {
+        std::string text(reinterpret_cast<const char*>(raw.data()), raw.size());
+        std::istringstream iss(text);
+        std::string line;
+        std::map<uint32_t, std::vector<uint8_t>> chunks;
+        int line_no = 0;
+        while (std::getline(iss, line)) {
+            ++line_no;
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) {
+                line.pop_back();
+            }
+            if (line.empty()) continue;
+            if (line[0] != 'S' || line.size() < 10) {
+                err = "Invalid S-Record syntax at line " + std::to_string(line_no);
+                return false;
+            }
+            char rec_type = line[1];
+            uint8_t byte_count = 0;
+            if (!hex_byte(line.c_str() + 2, byte_count) || line.size() < 4u + static_cast<size_t>(byte_count) * 2u) {
+                err = "Truncated S-Record at line " + std::to_string(line_no);
+                return false;
+            }
+            std::vector<uint8_t> rec(byte_count);
+            uint8_t sum = byte_count;
+            for (size_t i = 0; i < byte_count; ++i) {
+                if (!hex_byte(line.c_str() + 4 + i * 2, rec[i])) {
+                    err = "Invalid hex in S-Record at line " + std::to_string(line_no);
+                    return false;
+                }
+                if (i + 1 < byte_count) sum = static_cast<uint8_t>(sum + rec[i]);
+            }
+            uint8_t expected_ck = static_cast<uint8_t>(~sum);
+            if (rec.back() != expected_ck) {
+                err = "S-Record checksum mismatch at line " + std::to_string(line_no);
+                return false;
+            }
+
+            size_t addr_bytes = 0;
+            if (rec_type == '1') addr_bytes = 2;
+            else if (rec_type == '2') addr_bytes = 3;
+            else if (rec_type == '3') addr_bytes = 4;
+            else continue; // S0 header, S5/S6 count, S7/S8/S9 entry point
+
+            if (byte_count < addr_bytes + 1) continue;
+            uint32_t addr = 0;
+            for (size_t i = 0; i < addr_bytes; ++i) addr = (addr << 8) | rec[i];
+            size_t data_len = byte_count - addr_bytes - 1;
+            if (data_len == 0) continue;
+
+            // Merge contiguous S-Record lines into contiguous regions
+            if (!chunks.empty()) {
+                auto it = std::prev(chunks.end());
+                if (it->first + it->second.size() == addr) {
+                    it->second.insert(it->second.end(), rec.begin() + addr_bytes, rec.begin() + addr_bytes + data_len);
+                    continue;
+                }
+            }
+            chunks[addr].assign(rec.begin() + addr_bytes, rec.begin() + addr_bytes + data_len);
+        }
+        for (auto& kv : chunks) {
+            out_regions.push_back({kv.first, std::move(kv.second)});
+        }
+        if (out_regions.empty()) {
+            err = "S-Record file contained no data records (S1/S2/S3)";
+            return false;
+        }
+        return true;
+    }
+
+    // Raw binary file (.bin)
+    if (raw.size() > 0x200000u) {
+        err = "Raw binary firmware exceeds 2MB Flash limit";
+        return false;
+    }
+    out_regions.push_back({raw_base_addr, std::move(raw)});
+    return true;
+}
+
+bool Pc6Client::dump_flash(uint32_t start_addr, uint32_t length, std::vector<uint8_t>& out,
+                           std::string& err, ProgressCallback progress) {
+    if (length == 0 || static_cast<uint64_t>(start_addr) + length > 0x00200000ull) {
+        err = "Flash dump range out of bounds (0x000000..0x1FFFFF)";
+        return false;
+    }
+    out.clear();
+    out.reserve(length);
+    uint32_t done = 0;
+    while (done < length) {
+        uint32_t step = std::min<uint32_t>(length - done, 4096u);
+        std::vector<uint8_t> chunk;
+        if (!read_memory(start_addr + done, step, chunk, err)) return false;
+        out.insert(out.end(), chunk.begin(), chunk.end());
+        done += step;
+        if (progress) {
+            int pct = static_cast<int>((static_cast<uint64_t>(done) * 100ull) / length);
+            progress(pct, "Reading Flash...");
+        }
+    }
+    return true;
+}
+
+bool Pc6Client::run_boot_mode(std::string& err) {
+    UsbV3Message resp;
+    // Device immediately reboots to PID 0x0503 (short timeout matching BaseMainUsbDriver::RunBootApplication).
+    std::string ignore_err;
+    if (!session_.exchange(static_cast<uint16_t>(MainUsbCommand::RunBoot), {}, resp, 50, ignore_err, 1)) {
+        // Real hardware disconnects USB immediately upon receiving RunBoot without replying.
+        (void)err;
+    }
+    return true;
+}
+
+bool Pc6Client::run_main_app(std::string& err) {
+    UsbV3Message resp;
+    std::string ignore_err;
+    session_.exchange(static_cast<uint16_t>(BootUsbCommand::RunMain), {}, resp, 500, ignore_err, 1);
+    (void)err;
+    return true;
+}
+
+bool Pc6Client::erase_flash_sector(uint8_t sector_index, std::string& err) {
+    if (sector_index < 6) {
+        err = "Refusing to erase protected bootloader sector " + std::to_string(sector_index) + " (< 0x6000)";
+        return false;
+    }
+    UsbV3Message resp;
+    if (!session_.exchange(static_cast<uint16_t>(BootUsbCommand::EraseSector), {sector_index}, resp, 1000, err)) {
+        return false;
+    }
+    if (resp.data.size() != 1 || resp.data[0] != 0) {
+        err = "EraseSector NAK on sector " + std::to_string(sector_index);
+        return false;
+    }
+    return true;
+}
+
+bool Pc6Client::reset_flash_hash(uint8_t encryption_type, std::string& err) {
+    UsbV3Message resp;
+    if (!session_.exchange(static_cast<uint16_t>(BootUsbCommand::ResetHash), {encryption_type}, resp, 500, err)) {
+        return false;
+    }
+    if (resp.data.empty() || resp.data[0] != 0) {
+        err = "ResetHash NAK";
+        return false;
+    }
+    return true;
+}
+
+bool Pc6Client::write_flash_memory(uint32_t addr, const std::vector<uint8_t>& data,
+                                   bool encrypted, std::string& err, ProgressCallback progress) {
+    if (addr < 0x6000u || static_cast<uint64_t>(addr) + data.size() > 0x00200000ull) {
+        err = "Refusing to write protected/out-of-bounds Flash address";
+        return false;
+    }
+    // Use 1024-byte chunks (exact LPC23xx IAP page multiple, well within 4092B UsbV3 max payload)
+    constexpr size_t kChunkMax = 1024;
+    uint16_t cmd = encrypted ? static_cast<uint16_t>(BootUsbCommand::WriteFlashEncrypted)
+                             : static_cast<uint16_t>(BootUsbCommand::WriteFlash);
+    size_t done = 0;
+    while (done < data.size()) {
+        size_t chunk = std::min<size_t>(data.size() - done, kChunkMax);
+        std::vector<uint8_t> req(6 + chunk);
+        wr_u32(&req[0], addr + static_cast<uint32_t>(done));
+        wr_u16(&req[4], static_cast<uint16_t>(chunk));
+        std::memcpy(&req[6], data.data() + done, chunk);
+        UsbV3Message resp;
+        if (!session_.exchange(cmd, req, resp, 1250, err)) return false;
+        if (resp.data.empty() || resp.data[0] != 0) {
+            err = "WriteFlash NAK at address 0x" + ([&] {
+                std::ostringstream oss; oss << std::hex << (addr + static_cast<uint32_t>(done)); return oss.str();
+            })();
+            return false;
+        }
+        done += chunk;
+        if (progress) {
+            int pct = static_cast<int>((done * 100u) / std::max<size_t>(1, data.size()));
+            progress(pct, "Writing Flash...");
+        }
+    }
+    return true;
+}
+
+bool Pc6Client::prepare_flash_plan(const std::vector<FirmwareRegion>& regions,
+                                   bool can_read_existing_rw,
+                                   std::vector<PreparedFlashSector>& out_sectors,
+                                   std::string& err,
+                                   ProgressCallback progress) {
+    out_sectors.clear();
+    const auto& all_sectors = get_pc6_flash_sectors();
+    std::map<uint8_t, PreparedFlashSector> plan;
+
+    for (const auto& reg : regions) {
+        if (reg.data.empty()) continue;
+        uint64_t r_start = reg.address;
+        uint64_t r_end = r_start + reg.data.size();
+        for (const auto& sec : all_sectors) {
+            // Strictly skip protected bootloader sectors 0..5 (< 0x6000), matching BaseDevice::ReadOnlyFlash
+            if (sec.access == 1 || sec.address < 0x6000u) continue;
+            uint64_t s_start = sec.address;
+            uint64_t s_end = s_start + sec.size;
+            uint64_t ov_start = std::max(r_start, s_start);
+            uint64_t ov_end = std::min(r_end, s_end);
+            if (ov_start >= ov_end) continue;
+
+            auto it = plan.find(sec.index);
+            if (it == plan.end()) {
+                PreparedFlashSector ps;
+                ps.sector_index = sec.index;
+                ps.address = sec.address;
+                // For RW sectors (6..11, access==0), read-modify-write existing Flash so
+                // Manufacturing serial/GUID @ 0x6100 and PartNumber @ 0x20000 are preserved!
+                if (sec.access == 0 && can_read_existing_rw && (ov_start > s_start || ov_end < s_end)) {
+                    if (progress) progress(0, "Reading existing RW sector " + std::to_string(sec.index) + "...");
+                    if (!read_memory(sec.address, sec.size, ps.data, err)) return false;
+                } else {
+                    ps.data.assign(sec.size, 0xFF);
+                }
+                it = plan.emplace(sec.index, std::move(ps)).first;
+            }
+            size_t dst_off = static_cast<size_t>(ov_start - s_start);
+            size_t src_off = static_cast<size_t>(ov_start - r_start);
+            size_t copy_len = static_cast<size_t>(ov_end - ov_start);
+            std::memcpy(it->second.data.data() + dst_off, reg.data.data() + src_off, copy_len);
+        }
+    }
+
+    if (plan.empty()) {
+        err = "Firmware file contains no writable Flash regions (>= 0x6000 .. 0x7CFFF)";
+        return false;
+    }
+    for (auto& kv : plan) {
+        out_sectors.push_back(std::move(kv.second));
+    }
+    return true;
+}
+
+bool Pc6Client::execute_flash_plan(const std::vector<PreparedFlashSector>& sectors,
+                                   int encryption_mode,
+                                   bool reboot_to_main,
+                                   std::string& err,
+                                   ProgressCallback progress) {
+    if (sectors.empty()) { err = "Empty flash plan"; return false; }
+
+    // 1. Erase all affected sectors
+    for (size_t i = 0; i < sectors.size(); ++i) {
+        if (progress) {
+            int pct = static_cast<int>((i * 30u) / sectors.size());
+            progress(pct, "Erasing sector " + std::to_string(sectors[i].sector_index) + "...");
+        }
+        if (!erase_flash_sector(sectors[i].sector_index, err)) return false;
+    }
+
+    // 2. Optional ResetHash for Dynojet encrypted firmware streams (0=Generic, 1=Specific)
+    bool encrypted = (encryption_mode == 0 || encryption_mode == 1);
+    if (encrypted) {
+        if (!reset_flash_hash(static_cast<uint8_t>(encryption_mode), err)) return false;
+    }
+
+    // 3. Write all sectors
+    size_t total_bytes = 0;
+    for (const auto& s : sectors) total_bytes += s.data.size();
+    size_t written_bytes = 0;
+    for (const auto& s : sectors) {
+        auto sub_prog = [&](int sub_pct, const std::string&) {
+            if (progress && total_bytes > 0) {
+                size_t cur = written_bytes + (s.data.size() * static_cast<size_t>(sub_pct)) / 100u;
+                int overall = 30 + static_cast<int>((cur * 68u) / total_bytes);
+                progress(overall, "Writing sector " + std::to_string(s.sector_index) + "...");
+            }
+        };
+        if (!write_flash_memory(s.address, s.data, encrypted, err, sub_prog)) return false;
+        written_bytes += s.data.size();
+    }
+
+    // 4. Reboot to Main App
+    if (reboot_to_main) {
+        if (progress) progress(99, "Rebooting to Main Application...");
+        run_main_app(err);
+    }
+    if (progress) progress(100, "Firmware flash complete.");
+    return true;
 }
 
 } // namespace openpc6
