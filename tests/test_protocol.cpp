@@ -216,8 +216,10 @@ static void test_simulator_end_to_end() {
     {
         // 1. Dump first 0x30000 bytes (covers bootloader, DefaultAddressTable@0x5000, Serial@0x6100, Mfg@0x20000, App@0x28000)
         std::vector<uint8_t> dump;
-        assert(client.dump_flash(0x000000u, 0x30000u, dump, err));
+        Pc6Client::FlashDumpReport drep;
+        assert(client.dump_flash(0x000000u, 0x30000u, dump, err, nullptr, &drep));
         assert(dump.size() == 0x30000u);
+        assert(drep.bytes_read == 0x30000u && drep.bytes_protected == 0);
         assert(dump[0x5000] == 24); // DefaultAddressTable size
 
         // 2. Build a synthetic firmware image touching protected 0x5000 (must be skipped!),

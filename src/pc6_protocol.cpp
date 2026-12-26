@@ -185,13 +185,26 @@ bool Pc6Client::read_memory(uint32_t addr, size_t len, std::vector<uint8_t>& out
         wr_u16(&req[4], static_cast<uint16_t>(chunk));
 
         UsbV3Message resp;
-        if (!session_.exchange(cmd, req, resp, 750, err)) return false;
+        if (!session_.exchange(cmd, req, resp, 1000, err)) {
+            char abuf[48];
+            std::snprintf(abuf, sizeof(abuf), " @ %s 0x%06X (len %zu)",
+                          is_fram ? "FRAM" : "Flash",
+                          wire_base + static_cast<uint32_t>(done), chunk);
+            err += abuf;
+            return false;
+        }
         if (resp.data.size() != chunk + 1) {
-            err = "ReadMemory invalid response length";
+            char abuf[64];
+            std::snprintf(abuf, sizeof(abuf), "ReadMemory invalid response length (%zu != %zu) @ 0x%06X",
+                          resp.data.size(), chunk + 1, wire_base + static_cast<uint32_t>(done));
+            err = abuf;
             return false;
         }
         if (resp.data[0] != 0) {
-            err = "ReadMemory NAK";
+            char abuf[64];
+            std::snprintf(abuf, sizeof(abuf), "ReadMemory NAK (%u) @ 0x%06X",
+                          static_cast<unsigned>(resp.data[0]), wire_base + static_cast<uint32_t>(done));
+            err = abuf;
             return false;
         }
         std::memcpy(out.data() + done, resp.data.data() + 1, chunk);
@@ -1270,25 +1283,172 @@ bool load_firmware_file(const std::string& path, uint32_t raw_base_addr,
     return true;
 }
 
+std::string Pc6Client::FlashDumpReport::summary() const {
+    auto fmt_ranges = [](const std::vector<std::pair<uint32_t, uint32_t>>& rs) {
+        std::ostringstream oss;
+        for (size_t i = 0; i < rs.size(); ++i) {
+            if (i) oss << ", ";
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "0x%05X..0x%05X", rs[i].first, rs[i].second - 1);
+            oss << buf;
+        }
+        return oss.str();
+    };
+    std::ostringstream oss;
+    oss << (bytes_read / 1024) << " KB readable";
+    if (!readable_ranges.empty()) oss << " [" << fmt_ranges(readable_ranges) << "]";
+    if (bytes_protected > 0) {
+        oss << " | " << (bytes_protected / 1024) << " KB hardware read-protected (0xFF)";
+        if (!protected_ranges.empty()) oss << " [" << fmt_ranges(protected_ranges) << "]";
+    }
+    return oss.str();
+}
+
+static void append_merged_range(std::vector<std::pair<uint32_t, uint32_t>>& ranges, uint32_t s, uint32_t e) {
+    if (s >= e) return;
+    if (!ranges.empty() && ranges.back().second == s) {
+        ranges.back().second = e;
+    } else {
+        ranges.emplace_back(s, e);
+    }
+}
+
 bool Pc6Client::dump_flash(uint32_t start_addr, uint32_t length, std::vector<uint8_t>& out,
-                           std::string& err, ProgressCallback progress) {
+                           std::string& err, ProgressCallback progress,
+                           FlashDumpReport* out_report) {
     if (length == 0 || static_cast<uint64_t>(start_addr) + length > 0x00200000ull) {
         err = "Flash dump range out of bounds (0x000000..0x1FFFFF)";
         return false;
     }
-    out.clear();
-    out.reserve(length);
-    uint32_t done = 0;
-    while (done < length) {
-        uint32_t step = std::min<uint32_t>(length - done, 4096u);
-        std::vector<uint8_t> chunk;
-        if (!read_memory(start_addr + done, step, chunk, err)) return false;
-        out.insert(out.end(), chunk.begin(), chunk.end());
-        done += step;
-        if (progress) {
-            int pct = static_cast<int>((static_cast<uint64_t>(done) * 100ull) / length);
-            progress(pct, "Reading Flash...");
+    out.assign(length, 0xFF);
+    FlashDumpReport rep;
+
+    // Build sector-aligned read spans so hardware-protected sectors (<0x5000 bootloader or
+    // >=0x28000 WriteOnly main app sectors per BaseDevice::GetAvailableMemory) can be cleanly
+    // detected and skipped without aborting the entire dump.
+    struct ReadSpan { uint32_t addr; uint32_t len; bool likely_protected; };
+    std::vector<ReadSpan> spans;
+    const uint32_t req_end = start_addr + length;
+    uint32_t cursor = start_addr;
+    while (cursor < req_end) {
+        int sidx = flash_sector_for_address(cursor);
+        uint32_t span_end = std::min(req_end, cursor + 4096u);
+        bool likely_prot = false;
+        if (sidx >= 0) {
+            const auto& sec = get_pc6_flash_sectors()[static_cast<size_t>(sidx)];
+            span_end = std::min(req_end, sec.address + sec.size);
+            // Sectors 0..4 (<0x5000) and WriteOnly app sectors 12..26 (>=0x28000) are often read-blocked on PC6
+            if (sec.address < 0x05000u || sec.access == 2) likely_prot = true;
+        } else {
+            // Beyond last sector (>=0x7D000 reserved ISP ROM)
+            likely_prot = true;
         }
+        spans.push_back({cursor, span_end - cursor, likely_prot});
+        cursor = span_end;
+    }
+
+    auto read_flash_chunk_raw = [&](uint32_t addr, uint32_t chunk, uint8_t* dst,
+                                    int timeout_ms, int retries, std::string& cerr) -> bool {
+        std::vector<uint8_t> req(6);
+        wr_u32(&req[0], addr);
+        wr_u16(&req[4], static_cast<uint16_t>(chunk));
+        UsbV3Message resp;
+        if (!session_.exchange(static_cast<uint16_t>(MainUsbCommand::ReadFlash), req, resp, timeout_ms, cerr, retries)) {
+            char abuf[48];
+            std::snprintf(abuf, sizeof(abuf), " @ Flash 0x%06X", addr);
+            cerr += abuf;
+            return false;
+        }
+        if (resp.data.size() != chunk + 1 || resp.data[0] != 0) {
+            char abuf[64];
+            std::snprintf(abuf, sizeof(abuf), "ReadFlash NAK/blocked @ 0x%06X", addr);
+            cerr = abuf;
+            return false;
+        }
+        std::memcpy(dst, resp.data.data() + 1, chunk);
+        return true;
+    };
+
+    uint32_t done_total = 0;
+    std::string last_err;
+    bool app_writeonly_blocked = false;
+
+    for (const auto& sp : spans) {
+        if (!session_.is_open()) {
+            err = "USB device disconnected during Flash dump";
+            return false;
+        }
+
+        // If the first WriteOnly app sector (0x28000+) already refused ReadFlash, skip remaining
+        // WriteOnly sectors >= 0x28000 quickly after verifying one probe (avoids 15+ repeated timeouts).
+        if (app_writeonly_blocked && sp.addr >= 0x28000u && sp.likely_protected) {
+            rep.bytes_protected += sp.len;
+            append_merged_range(rep.protected_ranges, sp.addr, sp.addr + sp.len);
+            done_total += sp.len;
+            if (progress) {
+                int pct = static_cast<int>((static_cast<uint64_t>(done_total) * 100ull) / length);
+                progress(pct, "Skipping WriteOnly App sectors (>= 0x28000)...");
+            }
+            continue;
+        }
+
+        // Read this sector in 496B OEM chunks (probe first chunk quickly if likely_protected).
+        uint32_t sdone = 0;
+        bool sector_ok = true;
+        while (sdone < sp.len) {
+            uint32_t rem = sp.len - sdone;
+            uint32_t chunk = rem;
+            if (chunk > 496u) chunk = (rem == 497u) ? 495u : 496u;
+
+            bool is_probe = (sdone == 0 && sp.likely_protected);
+            int tmo = is_probe ? 350 : 1000;
+            int ret = is_probe ? 1 : 3;
+
+            std::string cerr;
+            if (!read_flash_chunk_raw(sp.addr + sdone, chunk, out.data() + (sp.addr - start_addr) + sdone, tmo, ret, cerr)) {
+                last_err = cerr;
+                sector_ok = false;
+                if (sp.addr >= 0x28000u && sp.likely_protected) app_writeonly_blocked = true;
+                break;
+            }
+            sdone += chunk;
+            if (progress && (sdone % 4096u < 496u || sdone == sp.len)) {
+                uint32_t cur = done_total + sdone;
+                int pct = static_cast<int>((static_cast<uint64_t>(cur) * 100ull) / length);
+                char st[64];
+                std::snprintf(st, sizeof(st), "Reading Flash 0x%05X...", sp.addr + sdone);
+                progress(pct, st);
+            }
+        }
+
+        if (sector_ok) {
+            rep.bytes_read += sp.len;
+            append_merged_range(rep.readable_ranges, sp.addr, sp.addr + sp.len);
+        } else {
+            // Leave protected/unreadable portion filled with 0xFF and record it
+            std::memset(out.data() + (sp.addr - start_addr) + sdone, 0xFF, sp.len - sdone);
+            if (sdone > 0) {
+                rep.bytes_read += sdone;
+                append_merged_range(rep.readable_ranges, sp.addr, sp.addr + sdone);
+            }
+            rep.bytes_protected += (sp.len - sdone);
+            append_merged_range(rep.protected_ranges, sp.addr + sdone, sp.addr + sp.len);
+        }
+
+        done_total += sp.len;
+        if (progress) {
+            int pct = static_cast<int>((static_cast<uint64_t>(done_total) * 100ull) / length);
+            char st[96];
+            if (sector_ok) std::snprintf(st, sizeof(st), "Read Flash 0x%05X..0x%05X", sp.addr, sp.addr + sp.len - 1);
+            else std::snprintf(st, sizeof(st), "Flash 0x%05X read-protected, skipping...", sp.addr);
+            progress(pct, st);
+        }
+    }
+
+    if (out_report) *out_report = rep;
+    if (rep.bytes_read == 0) {
+        err = last_err.empty() ? "Flash dump failed: no readable Flash sectors responded" : last_err;
+        return false;
     }
     return true;
 }

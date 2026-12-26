@@ -315,8 +315,16 @@ public:
 
     // Firmware dump & bootloader flashing (verified from BaseBootUsbDriver / BaseDevice).
     using ProgressCallback = std::function<void(int pct, const std::string& stage)>;
+    struct FlashDumpReport {
+        uint32_t bytes_read = 0;
+        uint32_t bytes_protected = 0;
+        std::vector<std::pair<uint32_t, uint32_t>> readable_ranges;  // [start, end)
+        std::vector<std::pair<uint32_t, uint32_t>> protected_ranges; // [start, end)
+        std::string summary() const;
+    };
     bool dump_flash(uint32_t start_addr, uint32_t length, std::vector<uint8_t>& out,
-                    std::string& err, ProgressCallback progress = nullptr);
+                    std::string& err, ProgressCallback progress = nullptr,
+                    FlashDumpReport* out_report = nullptr);
     bool run_boot_mode(std::string& err);
     bool run_main_app(std::string& err);
     bool erase_flash_sector(uint8_t sector_index, std::string& err);

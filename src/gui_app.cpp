@@ -1312,11 +1312,12 @@ private:
         bool prev_paused = telem_paused_;
         telem_paused_ = true;
         std::vector<uint8_t> flash_bytes;
+        Pc6Client::FlashDumpReport rep;
         std::string err;
         bool ok = client_->dump_flash(0, dump_len, flash_bytes, err, [this](int pct, const std::string& st) {
             set_status(st + " (" + std::to_string(pct) + "%)");
             Fl::check();
-        });
+        }, &rep);
         telem_paused_ = prev_paused;
 
         if (!ok) {
@@ -1333,7 +1334,11 @@ private:
             tab_firmware_->load_image(flash_bytes, std::string(fc.filename()));
         }
         refresh_wire_log();
-        set_status("Dumped " + std::to_string(flash_bytes.size() / 1024) + " KB Flash backup to " + std::string(fc.filename()));
+        set_status("Dumped " + std::to_string(flash_bytes.size() / 1024) + " KB Flash (" + rep.summary() + ") to " + std::string(fc.filename()));
+        if (rep.bytes_protected > 0) {
+            fl_message("Flash dump saved to:\n%s\n\n%s\n\n(Protected/WriteOnly sectors are filled with 0xFF; all readable config/address tables are preserved.)",
+                       fc.filename(), rep.summary().c_str());
+        }
     }
 
     void read_live_flash_for_inspector() {
@@ -1347,11 +1352,12 @@ private:
         bool prev_paused = telem_paused_;
         telem_paused_ = true;
         std::vector<uint8_t> flash_bytes;
+        Pc6Client::FlashDumpReport rep;
         std::string err;
         bool ok = client_->dump_flash(0, dump_len, flash_bytes, err, [this](int pct, const std::string& st) {
             set_status(st + " (" + std::to_string(pct) + "%)");
             Fl::check();
-        });
+        }, &rep);
         telem_paused_ = prev_paused;
 
         if (!ok) {
@@ -1362,7 +1368,7 @@ private:
                           (session_ && session_->is_simulator() ? " (Simulator Flash)" : " (Live USB Flash)");
         tab_firmware_->load_image(std::move(flash_bytes), src);
         refresh_wire_log();
-        set_status("Dissected " + std::to_string(dump_len / 1024) + " KB Flash image in Firmware Inspector (Read-Only).");
+        set_status("Dissected Flash in Firmware Inspector: " + rep.summary());
     }
 
     void flash_firmware_dialog() {

@@ -224,20 +224,21 @@ int main(int argc, char** argv) {
             std::cout << "Dumping Flash [0x" << std::hex << flash_addr << " .. 0x" << (flash_addr + len - 1) << std::dec
                       << "] (" << (len / 1024) << " KB)...\n";
             std::vector<uint8_t> data;
+            Pc6Client::FlashDumpReport rep;
             int last_pct = -10;
             if (!client.dump_flash(flash_addr, len, data, err, [&](int pct, const std::string&) {
                     if (pct >= last_pct + 10 || pct == 100) {
                         std::cout << "  " << pct << "%\n" << std::flush;
                         last_pct = pct;
                     }
-                })) {
+                }, &rep)) {
                 std::cerr << "Dump flash failed: " << err << "\n";
                 return 1;
             }
             std::ofstream ofs(file_arg, std::ios::binary);
             if (!ofs) { std::cerr << "Failed to open " << file_arg << " for writing\n"; return 1; }
             ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-            std::cout << "Saved " << data.size() << " bytes to " << file_arg << "\n";
+            std::cout << "Saved " << data.size() << " bytes to " << file_arg << " (" << rep.summary() << ")\n";
             return 0;
         }
 
