@@ -153,7 +153,7 @@ static void test_simulator_end_to_end() {
     PvmFile map;
     assert(client.read_map(sum, map, err));
     assert(map.devices.size() == 1);
-    assert(map.devices[0].tables.size() == 2);
+    assert(map.devices[0].tables.size() >= 2);
 
     // Edit fuel cell (0, 0) to +25 (should clamp to +15 with enforce_pc6_limits=true)
     // Edit fuel cell (1, 1) to -7
@@ -314,6 +314,47 @@ static void test_table_resample_and_import() {
     assert(dst.devices[0].tables[0].nx == 2 && dst.devices[0].tables[0].ny == 2);
     assert(dst.devices[0].tables[1].nx == 10 && dst.devices[0].tables[1].ny == 28);
     assert(std::fabs(dst.devices[0].tables[0].values[3] - 30.0f) < 0.01f);
+
+    // Check batch apply_table_to_all_matching with PC6 BaseFuel subtraction across G1 & G2
+    PvmFile pc6 = create_fz6_default_map();
+    pc6.devices[0].tables.clear();
+    auto make_tbl = [&](uint8_t cls, uint8_t gear_mask, float fill) {
+        PvmTable t;
+        t.position = 1; t.table_class = cls; t.dimension = 1;
+        t.channel = static_cast<uint8_t>(PvmTableChannel::FuelAdjustment0);
+        t.device_channels_mask = 0x03; t.gears_mask = gear_mask;
+        t.x_axis_index = 0; t.y_axis_index = 1;
+        t.nx = pc6.devices[0].axes[0].values.size();
+        t.ny = pc6.devices[0].axes[1].values.size();
+        t.values.assign(t.nx * t.ny, fill);
+        return t;
+    };
+    pc6.devices[0].tables.push_back(make_tbl(static_cast<uint8_t>(PvmTableClass::FuelAdjustment), 0x01, 0.0f));     // G1 Fuel
+    pc6.devices[0].tables.push_back(make_tbl(static_cast<uint8_t>(PvmTableClass::FuelAdjustment), 0x02, 0.0f));     // G2 Fuel
+    pc6.devices[0].tables.push_back(make_tbl(static_cast<uint8_t>(PvmTableClass::BaseFuelAdjustment), 0x01, 10.0f));// G1 Base (+10)
+    pc6.devices[0].tables.push_back(make_tbl(static_cast<uint8_t>(PvmTableClass::BaseFuelAdjustment), 0x02, 14.0f));// G2 Base (+14)
+
+    // Check multiplicative fuel & additive ignition combine/uncombine helpers
+    assert(std::fabs(combine_pc6_base_and_user(12.0f, 12.0f, false) - 25.44f) < 0.01f);
+    assert(std::fabs(uncombine_pc6_target_from_base(24.0f, 12.0f, false) - 10.7143f) < 0.01f);
+    assert(std::fabs(combine_pc6_base_and_user(2.0f, 3.0f, true) - 5.0f) < 0.01f);
+    assert(std::fabs(uncombine_pc6_target_from_base(5.0f, 2.0f, true) - 3.0f) < 0.01f);
+
+    size_t updated = 0;
+    // src has corner [0]=0, [3]=30 -> at (TPS=60%, RPM=6000) src=17:
+    //   G1 Base=+10 -> (1.17/1.10 - 1)*100 = +6.36% -> round +6
+    //   G2 Base=+14 -> (1.17/1.14 - 1)*100 = +2.63% -> round +3
+    // At max (src=30):
+    //   G1 Base=+10 -> (1.30/1.10 - 1)*100 = +18.18% -> clamped +15
+    //   G2 Base=+14 -> (1.30/1.14 - 1)*100 = +14.04% -> round +14 (no clamp!)
+    assert(apply_table_to_all_matching(src.devices[0], 0, pc6.devices[0], true, true, -15.0f, 15.0f, -8.0f, 8.0f, &updated, err));
+    assert(updated == 2); // Only the 2 FuelAdjustment tables updated, BaseFuel tables untouched!
+    assert(std::fabs(pc6.devices[0].tables[0].values[10 * 10 + 7] - 6.0f) < 0.01f);
+    assert(std::fabs(pc6.devices[0].tables[1].values[10 * 10 + 7] - 3.0f) < 0.01f);
+    assert(std::fabs(pc6.devices[0].tables[0].values[27 * 10 + 9] - 15.0f) < 0.01f);
+    assert(std::fabs(pc6.devices[0].tables[1].values[27 * 10 + 9] - 14.0f) < 0.01f);
+    assert(std::fabs(pc6.devices[0].tables[2].values[0] - 10.0f) < 0.01f); // Base G1 untouched!
+    assert(std::fabs(pc6.devices[0].tables[3].values[0] - 14.0f) < 0.01f); // Base G2 untouched!
 
     std::cout << "[PASS] test_table_resample_and_import\n";
 }

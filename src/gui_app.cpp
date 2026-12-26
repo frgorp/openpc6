@@ -73,6 +73,21 @@ static void style_choice(Fl_Choice* ch) {
     ch->labelsize(11);
 }
 
+// Add a literal menu item to an Fl_Choice without FLTK parsing '/', '|', '_', or '\\' as
+// submenus/dividers (which would otherwise shift item indices!). Escapes '&' -> '&&' for display.
+static int add_choice_literal(Fl_Choice* ch, const std::string& label) {
+    std::string placeholder = "item" + std::to_string(ch->size());
+    int idx = ch->add(placeholder.c_str());
+    std::string safe;
+    safe.reserve(label.size() + 4);
+    for (char c : label) {
+        if (c == '&') safe += "&&";
+        else safe += c;
+    }
+    ch->replace(idx, safe.c_str());
+    return idx;
+}
+
 static std::string cmd_name(uint16_t cmd) {
     switch (cmd) {
     case 0x0003: return "ReadFram";
@@ -157,10 +172,11 @@ private:
     PvmFile compare_map_;
     bool has_compare_map_ = false;
     bool show_diff_ = false;
+    bool show_total_ = false;
     bool enforce_limits_ = false;
 
     struct TableSnapshot {
-        PvmTable table;
+        std::vector<PvmTable> tables;
         std::vector<PvmAxis> axes;
     };
     std::vector<TableSnapshot> undo_stack_;
@@ -189,6 +205,7 @@ private:
     Fl_Choice* table_choice_ = nullptr;
     Fl_Input* edit_val_input_ = nullptr;
     Fl_Check_Button* chk_diff_ = nullptr;
+    Fl_Check_Button* chk_total_ = nullptr;
     Fl_Check_Button* chk_limits_ = nullptr;
     Fl_Input* notes_input_ = nullptr;
     MapTableWidget* map_table_ = nullptr;
@@ -434,23 +451,43 @@ private:
             return b;
         };
 
-        add_btn2("Copy TSV",   66, kBgElevated,     [this] { copy_selection(); });
-        add_btn2("Paste TSV",  70, kBgElevated,     [this] { paste_selection(); });
-        add_btn2("Import...",  74, rgb(37, 74, 128),[this] { import_map_dialog(); });
-        add_btn2("Export CSV", 76, kBgElevated,     [this] { export_csv_dialog(); });
-        add_btn2("Compare...", 78, kBgElevated,     [this] { load_compare_dialog(); });
+        add_btn2("Copy TSV",      64, kBgElevated,     [this] { copy_selection(); });
+        add_btn2("Paste TSV",     68, kBgElevated,     [this] { paste_selection(); });
+        add_btn2("Import...",     70, rgb(37, 74, 128),[this] { import_map_dialog(); });
+        add_btn2("Export .p6m...",92, rgb(30, 74, 52), [this] { export_p6m_dialog(); });
+        add_btn2("Export CSV",    74, kBgElevated,     [this] { export_csv_dialog(); });
+        add_btn2("Compare...",    76, kBgElevated,     [this] { load_compare_dialog(); });
 
-        chk_diff_ = new Fl_Check_Button(bx2 + 4, Y + 41, 86, 24, "Show Diff");
+        chk_diff_ = new Fl_Check_Button(bx2 + 2, Y + 41, 78, 24, "Show Diff");
         chk_diff_->labelcolor(kTextPrimary);
         chk_diff_->labelsize(11);
         chk_diff_->callback([](Fl_Widget*, void* u) {
             auto* self = static_cast<StudioWindow*>(u);
             self->show_diff_ = (self->chk_diff_->value() != 0);
+            if (self->show_diff_ && self->show_total_) {
+                self->show_total_ = false;
+                self->chk_total_->value(0);
+            }
             self->sync_map_views();
         }, this);
-        bx2 += 94;
+        bx2 += 82;
 
-        chk_limits_ = new Fl_Check_Button(bx2, Y + 41, 174, 24, "Clamp EX (+-15% / +-8)");
+        chk_total_ = new Fl_Check_Button(bx2, Y + 41, 130, 24, "Total (Base+User)");
+        chk_total_->value(0);
+        chk_total_->labelcolor(kAccentCyan);
+        chk_total_->labelsize(11);
+        chk_total_->callback([](Fl_Widget*, void* u) {
+            auto* self = static_cast<StudioWindow*>(u);
+            self->show_total_ = (self->chk_total_->value() != 0);
+            if (self->show_total_ && self->show_diff_) {
+                self->show_diff_ = false;
+                self->chk_diff_->value(0);
+            }
+            self->sync_map_views();
+        }, this);
+        bx2 += 134;
+
+        chk_limits_ = new Fl_Check_Button(bx2, Y + 41, 126, 24, "Clamp EX (+-15%)");
         chk_limits_->value(0);
         chk_limits_->labelcolor(kAccentAmber);
         chk_limits_->labelsize(11);
@@ -459,7 +496,7 @@ private:
             self->enforce_limits_ = (self->chk_limits_->value() != 0);
             self->map_table_->set_limits(self->enforce_limits_);
         }, this);
-        bx2 += 182;
+        bx2 += 130;
 
         auto* lbl_notes = new Fl_Box(bx2, Y + 41, 44, 24, "Notes:");
         lbl_notes->labelcolor(kTextMuted);
@@ -964,7 +1001,7 @@ private:
                 std::snprintf(buf, sizeof(buf), " (0x%04X:%04X)", d.vid, d.pid);
                 label += buf;
             }
-            device_choice_->add(label.c_str());
+            add_choice_literal(device_choice_, label);
         }
         device_choice_->value(devices_.size() > 1 ? 1 : 0);
         set_status(devices_.size() > 1
@@ -1168,6 +1205,15 @@ private:
         }
     }
 
+    static size_t find_default_fuel_table_idx(const PvmDeviceMap& dev) {
+        for (size_t i = 0; i < dev.tables.size(); ++i) {
+            if (dev.tables[i].table_class == static_cast<uint8_t>(PvmTableClass::FuelAdjustment)) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
     void read_map_from_device(bool skip_confirm = false) {
         if (!connected_ || !client_) {
             fl_message("Connect to a Power Commander or Simulator first.");
@@ -1188,7 +1234,7 @@ private:
         }
         current_map_ = std::move(fetched);
         current_file_path_.clear();
-        current_table_idx_ = 0;
+        current_table_idx_ = find_default_fuel_table_idx(current_map_.devices[0]);
         undo_stack_.clear();
         redo_stack_.clear();
         modified_ = false;
@@ -1503,7 +1549,7 @@ private:
 
         for (size_t i = 0; i < dev.tables.size(); ++i) {
             std::string lbl = "[" + std::to_string(i + 1) + "] " + dev.tables[i].display_name();
-            table_choice_->add(lbl.c_str());
+            add_choice_literal(table_choice_, lbl);
         }
         table_choice_->value(static_cast<int>(current_table_idx_));
 
@@ -1516,9 +1562,11 @@ private:
         map_table_->set_limits(enforce_limits_);
         map_table_->set_map_data(&dev, current_table_idx_);
         map_table_->set_compare_map(cmp_ptr, show_diff_);
+        map_table_->set_show_total(show_total_);
 
         surface_3d_->set_map_data(&dev, current_table_idx_);
         surface_3d_->set_compare_map(cmp_ptr, show_diff_);
+        surface_3d_->set_show_total(show_total_);
 
         update_selection_status();
     }
@@ -1535,8 +1583,7 @@ private:
     void push_undo() {
         if (current_map_.devices.empty()) return;
         const auto& dev = current_map_.devices[0];
-        if (current_table_idx_ >= dev.tables.size()) return;
-        undo_stack_.push_back({dev.tables[current_table_idx_], dev.axes});
+        undo_stack_.push_back({dev.tables, dev.axes});
         if (undo_stack_.size() > 64) undo_stack_.erase(undo_stack_.begin());
         redo_stack_.clear();
     }
@@ -1544,12 +1591,11 @@ private:
     void undo() {
         if (undo_stack_.empty() || current_map_.devices.empty()) return;
         auto& dev = current_map_.devices[0];
-        if (current_table_idx_ >= dev.tables.size()) return;
-        redo_stack_.push_back({dev.tables[current_table_idx_], dev.axes});
+        redo_stack_.push_back({dev.tables, dev.axes});
         auto snap = std::move(undo_stack_.back());
         undo_stack_.pop_back();
         dev.axes = std::move(snap.axes);
-        dev.tables[current_table_idx_] = std::move(snap.table);
+        dev.tables = std::move(snap.tables);
         sync_map_views();
         set_status("Undid last table edit.");
     }
@@ -1557,12 +1603,11 @@ private:
     void redo() {
         if (redo_stack_.empty() || current_map_.devices.empty()) return;
         auto& dev = current_map_.devices[0];
-        if (current_table_idx_ >= dev.tables.size()) return;
-        undo_stack_.push_back({dev.tables[current_table_idx_], dev.axes});
+        undo_stack_.push_back({dev.tables, dev.axes});
         auto snap = std::move(redo_stack_.back());
         redo_stack_.pop_back();
         dev.axes = std::move(snap.axes);
-        dev.tables[current_table_idx_] = std::move(snap.table);
+        dev.tables = std::move(snap.tables);
         sync_map_views();
         set_status("Redid table edit.");
     }
@@ -1592,10 +1637,36 @@ private:
         push_undo();
 
         float set_val = std::strtof(edit_val_input_->value(), nullptr);
+        const PvmTable* base_tbl = nullptr;
+        if (show_total_ && !show_diff_ && kind == OpKind::Set) {
+            uint8_t bcls = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::FuelAdjustment))
+                               ? static_cast<uint8_t>(PvmTableClass::BaseFuelAdjustment)
+                               : (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment)
+                                      ? static_cast<uint8_t>(PvmTableClass::BaseIgnitionAdjustment) : 0);
+            if (bcls != 0) {
+                for (const auto& bt : dev.tables) {
+                    if (bt.table_class == bcls && bt.position == tbl.position && bt.gears_mask == tbl.gears_mask) {
+                        base_tbl = &bt;
+                        break;
+                    }
+                    if (!base_tbl && bt.table_class == bcls && bt.position == tbl.position && (bt.gears_mask & tbl.gears_mask) != 0) {
+                        base_tbl = &bt;
+                    }
+                }
+            }
+        }
         for (int r = r1; r <= r2; ++r) {
             for (int c = c1; c <= c2; ++c) {
                 float& cell = tbl.values[static_cast<size_t>(r) * tbl.nx + static_cast<size_t>(c)];
-                if (kind == OpKind::Set) cell = set_val;
+                if (kind == OpKind::Set) {
+                    if (base_tbl && static_cast<size_t>(r) < base_tbl->ny && static_cast<size_t>(c) < base_tbl->nx) {
+                        float bv = base_tbl->values[static_cast<size_t>(r) * base_tbl->nx + static_cast<size_t>(c)];
+                        bool is_ign = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment));
+                        cell = uncombine_pc6_target_from_base(set_val, bv, is_ign);
+                    } else {
+                        cell = set_val;
+                    }
+                }
                 else if (kind == OpKind::Delta) cell += param;
                 else if (kind == OpKind::Scale) cell *= param;
                 cell = std::round(clamp_table_val(dev, tbl, cell) * 10.0f) / 10.0f;
@@ -1724,11 +1795,40 @@ private:
                      static_cast<size_t>(c1) < dev.axes[tbl.x_axis_index].values.size())
                         ? dev.axes[tbl.x_axis_index].values[c1] : 0.0f;
 
-        char buf[160];
-        std::snprintf(buf, sizeof(buf),
-                      "Cell [%.0f RPM, %.0f%% TPS] = %+.1f  |  Selection: %dx%d%s",
-                      rpm, tps, v, (r2 - r1 + 1), (c2 - c1 + 1),
-                      modified_ ? "  |  [Modified]" : "");
+        const PvmTable* base_tbl = nullptr;
+        uint8_t bcls = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::FuelAdjustment))
+                           ? static_cast<uint8_t>(PvmTableClass::BaseFuelAdjustment)
+                           : (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment)
+                                  ? static_cast<uint8_t>(PvmTableClass::BaseIgnitionAdjustment) : 0);
+        if (bcls != 0) {
+            for (const auto& bt : dev.tables) {
+                if (bt.table_class == bcls && bt.position == tbl.position && bt.gears_mask == tbl.gears_mask) {
+                    base_tbl = &bt;
+                    break;
+                }
+                if (!base_tbl && bt.table_class == bcls && bt.position == tbl.position && (bt.gears_mask & tbl.gears_mask) != 0) {
+                    base_tbl = &bt;
+                }
+            }
+        }
+
+        char buf[224];
+        if (base_tbl && static_cast<size_t>(r1) < base_tbl->ny && static_cast<size_t>(c1) < base_tbl->nx) {
+            float bv = base_tbl->values[static_cast<size_t>(r1) * base_tbl->nx + static_cast<size_t>(c1)];
+            bool is_ign = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment));
+            float tot = combine_pc6_base_and_user(bv, v, is_ign);
+            std::snprintf(buf, sizeof(buf),
+                          is_ign
+                              ? "Cell [%.0f RPM, %.0f%% TPS] = Total %+.1f (Base %+.1f + User %+.1f)  |  Sel: %dx%d%s"
+                              : "Cell [%.0f RPM, %.0f%% TPS] = Total %+.1f%% (Base %+.1f%% x User %+.1f%%)  |  Sel: %dx%d%s",
+                          rpm, tps, tot, bv, v, (r2 - r1 + 1), (c2 - c1 + 1),
+                          modified_ ? "  |  [Modified]" : "");
+        } else {
+            std::snprintf(buf, sizeof(buf),
+                          "Cell [%.0f RPM, %.0f%% TPS] = %+.1f  |  Selection: %dx%d%s",
+                          rpm, tps, v, (r2 - r1 + 1), (c2 - c1 + 1),
+                          modified_ ? "  |  [Modified]" : "");
+        }
         set_status(buf);
     }
 
@@ -1758,13 +1858,22 @@ private:
         const auto& sdev = src_file.devices[0];
         bool has_cur = (!current_map_.devices.empty() && current_table_idx_ < current_map_.devices[0].tables.size());
 
+        auto has_base_fuel_tables = [](const PvmDeviceMap& d) {
+            for (const auto& t : d.tables) {
+                if (t.table_class == static_cast<uint8_t>(PvmTableClass::BaseFuelAdjustment)) return true;
+            }
+            return false;
+        };
+        const bool cur_has_base = has_cur && has_base_fuel_tables(current_map_.devices[0]);
+        const bool src_has_base = has_base_fuel_tables(sdev);
+
         struct DialogState {
             int action = 0; // 0=cancel, 1=apply, 2=export_copy
             Fl_Double_Window* win = nullptr;
         } st;
 
-        const int DW = 590;
-        const int DH = 330;
+        const int DW = 620;
+        const int DH = 360;
         auto* dlg = new Fl_Double_Window(x() + (w() - DW) / 2, y() + (h() - DH) / 2, DW, DH,
                                          allow_export_copy ? "FZ6 Base Map - Import / Load / Export"
                                                            : "Import / Load Power Commander Map");
@@ -1777,13 +1886,15 @@ private:
         info << "Source: " << src_name << "\n"
              << "MapType: " << sdev.map_type
              << "  |  Tables: " << sdev.tables.size()
-             << "  |  Cylinders: " << static_cast<int>(sdev.system_info.num_cylinders);
+             << "  |  Cylinders: " << static_cast<int>(sdev.system_info.num_cylinders)
+             << (src_has_base ? "  |  Includes PC6 Base Fuel" : "");
         if (!sdev.notes.empty() && !sdev.notes[0].text.empty()) {
             info << "\nNotes: " << sdev.notes[0].text;
         }
         if (has_cur) {
             const auto& ct = current_map_.devices[0].tables[current_table_idx_];
-            info << "\nCurrent Active Table: " << ct.display_name() << " (" << ct.ny << "x" << ct.nx << ")";
+            info << "\nCurrent Active Table: " << ct.display_name() << " (" << ct.ny << "x" << ct.nx << ")"
+                 << (cur_has_base ? "  [PC6 Base Fuel present]" : "");
         }
 
         auto* box_info = new Fl_Box(14, 14, DW - 28, 92);
@@ -1795,34 +1906,48 @@ private:
         box_info->align(FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_INSIDE | FL_ALIGN_WRAP);
         box_info->copy_label(info.str().c_str());
 
-        auto* ch_src_tbl = new Fl_Choice(138, 122, DW - 152, 26, "Source Table:");
+        auto* ch_src_tbl = new Fl_Choice(138, 120, DW - 152, 26, "Source Table:");
         style_choice(ch_src_tbl);
-        int default_src_idx = 0;
-        uint8_t cur_cls = has_cur ? current_map_.devices[0].tables[current_table_idx_].table_class : 0;
+        int default_src_idx = static_cast<int>(find_default_fuel_table_idx(sdev));
         for (size_t i = 0; i < sdev.tables.size(); ++i) {
             std::string lbl = "[" + std::to_string(i + 1) + "] " + table_stats_label(sdev.tables[i]);
-            ch_src_tbl->add(lbl.c_str());
-            if (has_cur && sdev.tables[i].table_class == cur_cls && default_src_idx == 0 && i > 0) {
-                default_src_idx = static_cast<int>(i);
-            }
+            add_choice_literal(ch_src_tbl, lbl);
         }
         ch_src_tbl->value(default_src_idx);
 
-        auto* ch_mode = new Fl_Choice(138, 160, DW - 152, 26, "Action:");
+        auto* ch_mode = new Fl_Choice(138, 156, DW - 152, 26, "Action:");
         style_choice(ch_mode);
-        ch_mode->add("Import values into active table (resample onto current RPM/TPS axes)");
-        ch_mode->add("Import into active table (copy source axes && values)");
-        ch_mode->add("Replace entire map (overwrite all tables && device metadata)");
-        ch_mode->value((has_cur && default_import_mode) ? 0 : 2);
+        add_choice_literal(ch_mode, "Apply to ALL Fuel/Ign tables (net of base table)");
+        add_choice_literal(ch_mode, "Apply to ALL Fuel/Ign tables (resample across G1..G6)");
+        add_choice_literal(ch_mode, "Import into active table only (resample onto current RPM/TPS axes)");
+        add_choice_literal(ch_mode, "Import into active table only (copy source axes & values)");
+        add_choice_literal(ch_mode, "Replace entire map (overwrite all tables & device metadata)");
 
-        auto* chk_notes = new Fl_Check_Button(138, 196, DW - 152, 24, "Also copy map notes");
+        int default_mode = 4; // Replace entire map
+        if (has_cur && default_import_mode) {
+            if (src_has_base && allow_export_copy) {
+                default_mode = 4; // Full pre-built PC6 Base+Fuel map: load complete map ready to flash!
+            } else if (cur_has_base && !src_has_base) {
+                default_mode = 0; // Standalone tune onto PC6 with Base Fuel -> Net of Base across all gears!
+            } else {
+                default_mode = 1; // Apply across all matching Fuel/Ign tables at once
+            }
+        }
+        ch_mode->value(default_mode);
+
+        auto* chk_clamp_ex = new Fl_Check_Button(138, 192, 260, 24, "Clamp imported cells to EX (+-15% / +-8)");
+        chk_clamp_ex->labelcolor(kAccentAmber);
+        chk_clamp_ex->labelsize(11);
+        chk_clamp_ex->value((enforce_limits_ || default_mode == 0) ? 1 : 0);
+
+        auto* chk_notes = new Fl_Check_Button(410, 192, 196, 24, "Also copy map notes");
         chk_notes->labelcolor(kTextPrimary);
         chk_notes->labelsize(11);
-        chk_notes->value((has_cur && default_import_mode) ? 0 : 1);
+        chk_notes->value(default_mode == 4 ? 1 : 0);
 
-        auto* lbl_hint = new Fl_Box(14, 228, DW - 28, 38,
-            "Tip: 'Import values (resample)' preserves your PC6's native RPM/TPS axes && map structure,\n"
-            "interpolating PCIII/PCV tables onto your active table cleanly with full Undo (Ctrl+Z) support.");
+        auto* lbl_hint = new Fl_Box(14, 224, DW - 28, 52,
+            "Tip: 'Net of base table' factors out the matching base table [G1..G6] multiplicatively\n"
+            "for fuel ((1+Base)*(1+User)-1 = Target) across all gear tables. Full Undo (Ctrl+Z) supported.");
         lbl_hint->labelcolor(kAccentCyan);
         lbl_hint->labelfont(FL_HELVETICA);
         lbl_hint->labelsize(11);
@@ -1860,6 +1985,7 @@ private:
 
         int chosen_src = std::max(0, ch_src_tbl->value());
         int chosen_mode = std::max(0, ch_mode->value());
+        bool clamp_ex = (chk_clamp_ex->value() != 0);
         bool copy_notes = (chk_notes->value() != 0);
         delete dlg;
 
@@ -1872,7 +1998,7 @@ private:
             Fl_Native_File_Chooser fc(Fl_Native_File_Chooser::BROWSE_SAVE_FILE);
             fc.title("Save FZ6 Base Map (.p6m / .pvm)");
             fc.filter("PC6 Map\t*.p6m\nPCV Map\t*.pvm");
-            fc.preset_file("FZ6_M410-001_base.p6m");
+            fc.preset_file("fz6_map.p6m");
             if (fc.show() != 0) return;
             std::string err;
             if (!save_pvm_file(fc.filename(), src_file, err)) {
@@ -1884,11 +2010,10 @@ private:
         }
 
         // Apply chosen import/replace action
-        if (chosen_mode == 2 || !has_cur) {
+        if (chosen_mode == 4 || !has_cur) {
             current_map_ = src_file;
             current_file_path_ = file_path_if_replaced;
-            current_table_idx_ = std::min<size_t>(static_cast<size_t>(chosen_src),
-                                                  current_map_.devices[0].tables.size() - 1);
+            current_table_idx_ = find_default_fuel_table_idx(current_map_.devices[0]);
             undo_stack_.clear();
             redo_stack_.clear();
             modified_ = file_path_if_replaced.empty();
@@ -1897,18 +2022,30 @@ private:
             return;
         }
 
-        // Import into active table (with Undo!)
+        // Batch or single-table import (with full Undo!)
         push_undo();
         std::string err;
         bool ok = false;
-        if (chosen_mode == 0) {
+        size_t updated_cnt = 1;
+        float f_hi = (connected_ && summary_.ex_cfg.has_limits) ? summary_.ex_cfg.max_fuel_pct() : 15.0f;
+        float f_lo = (connected_ && summary_.ex_cfg.has_limits) ? summary_.ex_cfg.min_fuel_pct() : -15.0f;
+        float i_hi = (connected_ && summary_.ex_cfg.has_limits) ? summary_.ex_cfg.max_ign_deg()  : 8.0f;
+        float i_lo = (connected_ && summary_.ex_cfg.has_limits) ? summary_.ex_cfg.min_ign_deg()  : -8.0f;
+
+        if (chosen_mode == 0 || chosen_mode == 1) {
+            ok = apply_table_to_all_matching(sdev, static_cast<size_t>(chosen_src),
+                                             current_map_.devices[0],
+                                             /*subtract_base_table=*/(chosen_mode == 0),
+                                             clamp_ex, f_lo, f_hi, i_lo, i_hi,
+                                             &updated_cnt, err);
+        } else if (chosen_mode == 2) {
             ok = resample_table_onto(sdev, static_cast<size_t>(chosen_src),
                                      current_map_.devices[0], current_table_idx_,
-                                     enforce_limits_, err);
+                                     clamp_ex, err);
         } else {
             ok = replace_table_with_source(sdev, static_cast<size_t>(chosen_src),
                                            current_map_.devices[0], current_table_idx_,
-                                           enforce_limits_, err);
+                                           clamp_ex, err);
         }
         if (!ok) {
             undo_stack_.pop_back();
@@ -1920,10 +2057,21 @@ private:
             current_map_.devices[0].notes[0].text = sdev.notes[0].text;
         }
         modified_ = true;
+        if (chosen_mode == 0 || chosen_mode == 1) {
+            current_table_idx_ = find_default_fuel_table_idx(current_map_.devices[0]);
+        }
         sync_map_views();
-        set_status(std::string(chosen_mode == 0 ? "Imported & resampled '" : "Imported axes & values from '") +
-                   sdev.tables[static_cast<size_t>(chosen_src)].display_name() + "' from " + src_name +
-                   " (Ctrl+Z to undo).");
+        if (chosen_mode == 0) {
+            set_status("Applied net-of-BaseFuel '" + sdev.tables[static_cast<size_t>(chosen_src)].display_name() +
+                       "' to ALL " + std::to_string(updated_cnt) + " matching table(s) (Ctrl+Z to undo).");
+        } else if (chosen_mode == 1) {
+            set_status("Applied '" + sdev.tables[static_cast<size_t>(chosen_src)].display_name() +
+                       "' to ALL " + std::to_string(updated_cnt) + " matching table(s) (Ctrl+Z to undo).");
+        } else {
+            set_status(std::string(chosen_mode == 2 ? "Imported & resampled '" : "Imported axes & values from '") +
+                       sdev.tables[static_cast<size_t>(chosen_src)].display_name() + "' from " + src_name +
+                       " (Ctrl+Z to undo).");
+        }
     }
 
     void open_map_dialog() {
@@ -1999,14 +2147,70 @@ private:
         fc.preset_file(current_file_path_.empty() ? "fz6_tuned.p6m" : current_file_path_.c_str());
         if (fc.show() != 0) return;
 
+        std::string out_path = fc.filename();
+        if (out_path.find('.') == std::string::npos) {
+            out_path += (fc.filter_value() == 1) ? ".pvm" : ".p6m";
+        }
         std::string err;
-        if (!save_pvm_file(fc.filename(), current_map_, err)) {
+        if (!save_pvm_file(out_path, current_map_, err)) {
             fl_alert("Failed to save map:\n%s", err.c_str());
             return;
         }
-        current_file_path_ = fc.filename();
+        current_file_path_ = out_path;
         modified_ = false;
         set_status("Saved map to " + current_file_path_);
+    }
+
+    void export_p6m_dialog() {
+        if (current_map_.devices.empty()) return;
+        PvmFile to_export = current_map_;
+        to_export.version = (to_export.devices.size() > 1) ? 4 : 5; // Official PC6 .p6m format
+
+        // Check if any user Fuel/Ignition cell exceeds PC6 EX limits (+-15% / +-8 deg)
+        bool exceeds_ex = false;
+        for (const auto& t : to_export.devices[0].tables) {
+            bool is_fuel = (t.table_class == static_cast<uint8_t>(PvmTableClass::FuelAdjustment));
+            bool is_ign  = (t.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment));
+            for (float v : t.values) {
+                if (is_fuel && (v < -15.0f || v > 15.0f)) { exceeds_ex = true; break; }
+                if (is_ign  && (v < -8.0f  || v > 8.0f))  { exceeds_ex = true; break; }
+            }
+            if (exceeds_ex) break;
+        }
+        if (exceeds_ex) {
+            int r = fl_choice(
+                "Some user Fuel/Ignition cells exceed Dynojet Power Core's PC6 EX limits (+-15%% / +-8 deg).\n\n"
+                "Clamp user Fuel/Ignition tables to +-15%% / +-8 deg in the exported .p6m\n"
+                "(keeps other tables untouched and prevents Power Core import warnings)?",
+                "Cancel", "Clamp to +-15%% / +-8", "Export Unclamped");
+            if (r == 0) return;
+            if (r == 1) {
+                for (auto& t : to_export.devices[0].tables) {
+                    if (t.table_class == static_cast<uint8_t>(PvmTableClass::FuelAdjustment)) {
+                        for (float& v : t.values) v = std::clamp(v, -15.0f, 15.0f);
+                    } else if (t.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment)) {
+                        for (float& v : t.values) v = std::clamp(v, -8.0f, 8.0f);
+                    }
+                }
+            }
+        }
+
+        Fl_Native_File_Chooser fc(Fl_Native_File_Chooser::BROWSE_SAVE_FILE);
+        fc.title("Export PC6 .p6m for Dynojet Power Core");
+        fc.filter("PC6 Map (Power Core)\t*.p6m");
+        fc.preset_file("fz6_powercore.p6m");
+        if (fc.show() != 0) return;
+
+        std::string out_path = fc.filename();
+        if (out_path.size() < 4 || out_path.substr(out_path.size() - 4) != ".p6m") {
+            out_path += ".p6m";
+        }
+        std::string err;
+        if (!save_pvm_file(out_path, to_export, err)) {
+            fl_alert("Failed to export .p6m:\n%s", err.c_str());
+            return;
+        }
+        set_status("Exported Power Core-compatible .p6m to " + out_path);
     }
 
     void open_base_map_dialog() {

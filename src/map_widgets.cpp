@@ -13,6 +13,25 @@ namespace openpc6::ui {
 
 static constexpr float kPi = 3.14159265358979323846f;
 
+static const PvmTable* find_matching_base_table(const PvmDeviceMap* dev, const PvmTable& tbl) {
+    if (!dev) return nullptr;
+    uint8_t base_cls = 0;
+    if (tbl.table_class == static_cast<uint8_t>(PvmTableClass::FuelAdjustment)) {
+        base_cls = static_cast<uint8_t>(PvmTableClass::BaseFuelAdjustment);
+    } else if (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment)) {
+        base_cls = static_cast<uint8_t>(PvmTableClass::BaseIgnitionAdjustment);
+    } else {
+        return nullptr;
+    }
+    const PvmTable* fallback = nullptr;
+    for (const auto& bt : dev->tables) {
+        if (bt.table_class != base_cls || bt.position != tbl.position) continue;
+        if (bt.gears_mask == tbl.gears_mask) return &bt;
+        if (!fallback && (bt.gears_mask & tbl.gears_mask) != 0) fallback = &bt;
+    }
+    return fallback;
+}
+
 // ============================================================================
 // MapTableWidget
 // ============================================================================
@@ -61,6 +80,11 @@ void MapTableWidget::set_map_data(PvmDeviceMap* dev, size_t table_idx) {
 void MapTableWidget::set_compare_map(const PvmDeviceMap* cmp, bool show_diff) {
     cmp_dev_ = cmp;
     show_diff_ = show_diff;
+    redraw();
+}
+
+void MapTableWidget::set_show_total(bool show_total) {
+    show_total_ = show_total;
     redraw();
 }
 
@@ -120,9 +144,9 @@ float MapTableWidget::clamp_value(float v) const {
                    tbl.table_class == static_cast<uint8_t>(PvmTableClass::BaseIgnitionAdjustment));
     if (enforce_limits_) {
         if (is_ign) {
-            return std::max(dev_->max_ign_retard, std::min(dev_->max_ign_advance, v));
+            return std::max(-8.0f, std::min(8.0f, v));
         }
-        return std::max(dev_->max_fuel_enleanment, std::min(dev_->max_fuel_enrichment, v));
+        return std::max(-15.0f, std::min(15.0f, v));
     }
     return is_ign ? std::max(-25.0f, std::min(25.0f, v)) : std::max(-100.0f, std::min(250.0f, v));
 }
@@ -134,6 +158,19 @@ float MapTableWidget::table_max_abs() const {
     bool is_ign = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment) ||
                    tbl.table_class == static_cast<uint8_t>(PvmTableClass::BaseIgnitionAdjustment));
     float m = is_ign ? 8.0f : 15.0f;
+    if (show_total_) {
+        bool is_ign = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment));
+        for (size_t r = 0; r < tbl.ny; ++r) {
+            for (size_t c = 0; c < tbl.nx; ++c) {
+                bool ok = false;
+                float b = get_base_value(r, c, ok);
+                float uv = tbl.values[r * tbl.nx + c];
+                float v = ok ? combine_pc6_base_and_user(b, uv, is_ign) : uv;
+                m = std::max(m, std::fabs(v));
+            }
+        }
+        return m;
+    }
     for (float v : tbl.values) m = std::max(m, std::fabs(v));
     return m;
 }
@@ -145,6 +182,18 @@ float MapTableWidget::get_compare_value(size_t r, size_t c, bool& ok) const {
     if (r < ct.ny && c < ct.nx && r * ct.nx + c < ct.values.size()) {
         ok = true;
         return ct.values[r * ct.nx + c];
+    }
+    return 0.0f;
+}
+
+float MapTableWidget::get_base_value(size_t r, size_t c, bool& ok) const {
+    ok = false;
+    if (!dev_ || table_idx_ >= dev_->tables.size()) return 0.0f;
+    const PvmTable* bt = find_matching_base_table(dev_, dev_->tables[table_idx_]);
+    if (!bt) return 0.0f;
+    if (r < bt->ny && c < bt->nx && r * bt->nx + c < bt->values.size()) {
+        ok = true;
+        return bt->values[r * bt->nx + c];
     }
     return 0.0f;
 }
@@ -176,8 +225,15 @@ void MapTableWidget::begin_edit_cell(int r, int c, const char* initial_text) {
         edit_input_->insert_position(static_cast<int>(std::strlen(initial_text)));
     } else {
         const auto& tbl = dev_->tables[table_idx_];
+        float cur_v = tbl.values[static_cast<size_t>(r) * tbl.nx + static_cast<size_t>(c)];
+        if (show_total_ && !show_diff_) {
+            bool ok = false;
+            float bv = get_base_value(static_cast<size_t>(r), static_cast<size_t>(c), ok);
+            bool is_ign = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment));
+            if (ok) cur_v = combine_pc6_base_and_user(bv, cur_v, is_ign);
+        }
         char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.1f", tbl.values[static_cast<size_t>(r) * tbl.nx + static_cast<size_t>(c)]);
+        std::snprintf(buf, sizeof(buf), "%.1f", cur_v);
         edit_input_->value(buf);
         edit_input_->insert_position(0, static_cast<int>(std::strlen(buf)));
     }
@@ -198,6 +254,13 @@ void MapTableWidget::commit_edit() {
     if (endp != txt && dev_ && table_idx_ < dev_->tables.size()) {
         if (on_before_mutate) on_before_mutate();
         auto& tbl = dev_->tables[table_idx_];
+        if (show_total_ && !show_diff_) {
+            // In Total view, typing a target total solves for User Fuel multiplicatively (or additive for Ignition).
+            bool ok = false;
+            float bv = get_base_value(static_cast<size_t>(er), static_cast<size_t>(ec), ok);
+            bool is_ign = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment));
+            if (ok) val = uncombine_pc6_target_from_base(val, bv, is_ign);
+        }
         val = std::round(clamp_value(val) * 10.0f) / 10.0f;
         tbl.values[static_cast<size_t>(er) * tbl.nx + static_cast<size_t>(ec)] = val;
         if (on_data_changed) on_data_changed();
@@ -357,6 +420,13 @@ void MapTableWidget::draw_cell(TableContext context, int R, int C, int X, int Y,
             if (ok) {
                 disp = val - base;
                 using_diff = true;
+            }
+        } else if (show_total_) {
+            bool ok = false;
+            float base = get_base_value(static_cast<size_t>(R), static_cast<size_t>(C), ok);
+            bool is_ign = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment));
+            if (ok) {
+                disp = combine_pc6_base_and_user(base, val, is_ign);
             }
         }
 
@@ -575,6 +645,11 @@ void Surface3DWidget::set_compare_map(const PvmDeviceMap* cmp, bool show_diff) {
     redraw();
 }
 
+void Surface3DWidget::set_show_total(bool show_total) {
+    show_total_ = show_total;
+    redraw();
+}
+
 void Surface3DWidget::set_live_point(bool active, float rpm, float tps, float value) {
     bool changed = (live_active_ != active) ||
                    (std::fabs(live_rpm_ - rpm) > 15.0f) ||
@@ -601,6 +676,12 @@ float Surface3DWidget::sample_value(size_t r, size_t c) const {
         const auto& ct = cmp_dev_->tables[table_idx_];
         if (r < ct.ny && c < ct.nx) {
             v -= ct.values[r * ct.nx + c];
+        }
+    } else if (show_total_) {
+        const PvmTable* bt = find_matching_base_table(dev_, tbl);
+        if (bt && r < bt->ny && c < bt->nx && r * bt->nx + c < bt->values.size()) {
+            bool is_ign = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment));
+            v = combine_pc6_base_and_user(bt->values[r * bt->nx + c], v, is_ign);
         }
     }
     return v;
@@ -652,6 +733,10 @@ void Surface3DWidget::draw() {
     if (dev_ && table_idx_ < dev_->tables.size()) {
         title += " - " + dev_->tables[table_idx_].display_name();
         if (show_diff_ && cmp_dev_) title += " (DIFF)";
+        else if (show_total_ && find_matching_base_table(dev_, dev_->tables[table_idx_])) {
+            bool is_ign = (dev_->tables[table_idx_].table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment));
+            title += is_ign ? " [TOTAL: Base + User]" : " [TOTAL: (1+Base)*(1+User)-1]";
+        }
     }
     fl_draw(title.c_str(), x() + 10, y() + 1, w() - 160, 26, FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
 

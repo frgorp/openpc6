@@ -14,6 +14,7 @@ public:
 
     void set_map_data(PvmDeviceMap* dev, size_t table_idx);
     void set_compare_map(const PvmDeviceMap* cmp, bool show_diff);
+    void set_show_total(bool show_total);
     void set_live_point(bool active, float rpm, float tps);
     void set_limits(bool enforce_limits);
 
@@ -46,12 +47,14 @@ private:
     float clamp_value(float v) const;
     float table_max_abs() const;
     float get_compare_value(size_t r, size_t c, bool& ok) const;
+    float get_base_value(size_t r, size_t c, bool& ok) const;
     int find_nearest_index(const std::vector<float>& axis, float target) const;
 
     PvmDeviceMap* dev_ = nullptr;
     size_t table_idx_ = 0;
     const PvmDeviceMap* cmp_dev_ = nullptr;
     bool show_diff_ = false;
+    bool show_total_ = false;
     bool enforce_limits_ = false;
 
     bool live_active_ = false;
@@ -73,6 +76,7 @@ public:
 
     void set_map_data(const PvmDeviceMap* dev, size_t table_idx);
     void set_compare_map(const PvmDeviceMap* cmp, bool show_diff);
+    void set_show_total(bool show_total);
     void set_live_point(bool active, float rpm, float tps, float value);
     void reset_view();
 
@@ -91,6 +95,7 @@ private:
     size_t table_idx_ = 0;
     const PvmDeviceMap* cmp_dev_ = nullptr;
     bool show_diff_ = false;
+    bool show_total_ = false;
 
     bool live_active_ = false;
     float live_rpm_ = 0.0f;

@@ -1,9 +1,13 @@
 # OpenPC6 Studio
 
 > [!WARNING]
-> **AI-Generated Software Disclaimer**
+> **AI-Generated Software & Hardware Status Disclaimer**
 >
-> This project — including the protocol reverse engineering, C++17 implementation, FLTK 1.4 GUI, tests, and documentation — was generated with the assistance of an AI coding agent. It has been tested against unit tests and a software simulator, **not yet on physical Power Commander hardware**.
+> This project — including the protocol reverse engineering, C++17 implementation, FLTK 1.4 GUI, tests, and documentation — was generated with the assistance of an AI coding agent.
+>
+> **Hardware testing status:** This software has **only been tested on a 2004 Yamaha FZ6 (`PC6-22014B`)** and **still has a bunch of rough edges** (including platform quirks, Windows Defender false positives on unsigned MinGW builds, and untested device variants/features).
+>
+> **Map writing note:** Writing full maps directly from OpenPC6 is **still somewhat buggy**. Users are currently **recommended to flash their base map using official Dynojet Power Core first**, and then use OpenPC6 Studio to inspect/tweak tables (or use **`Export .p6m...`** to flash via Power Core).
 >
 > Flashing fuel or ignition maps to a motorcycle controller carries risk of engine damage or unsafe operation. Review the code, **always back up your existing map first**, verify reads before attempting any writes, never flash while the engine is running, and use strictly at your own risk. This project is independent and unaffiliated with Dynojet Research, Inc.
 
@@ -35,7 +39,9 @@ Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0
 - **2D Heatmap & Interactive 3D Surface Map Editor**:
   - Drag-select regions, keyboard navigation, direct inline cell editing, `-1`/`+1` nudge, `-5%`/`+5%` scaling
   - Horizontal, vertical, and **bilinear interpolation** + **3×3 Gaussian smoothing**
-  - **Non-destructive Import & Axis Resampling**: `Import...` / `Open...` / `Base Map` let you preview tables and bilinearly resample `.p6m`/`.pvm`/`.djm`/`.csv` tables onto your PC6's native RPM/TPS axes (with Undo) without blindly clobbering the active map
+  - **Full Table Access & Combined View**: Lets you see **all the tables in a map, even the hidden ones**, and toggle **`Total (Base+User)`** on the 2D heatmap and 3D surface plot (note: final fueling is the multiplicative product of the applicable fuel tables for certain gears; ignition timing is additive)
+  - **Non-destructive Batch Import**: `Import...` / `Open...` / `Base Map` let you preview tables and bilinearly resample `.p6m`/`.pvm`/`.djm`/`.csv` tables across **all matching gear tables (`G1..G6`) at once**, with an optional net-of-base-table mode
+  - **Power Core `.p6m` Export**: `Export .p6m...` writes a byte-compatible PC6 v5 `.p6m` file (with optional `±15% / ±8°` EX clamping prompt) so you can edit/convert maps in OpenPC6 Studio and flash them using official Dynojet Power Core if preferred
   - Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), TSV clipboard copy/paste (Excel & Power Core compatible), CSV export
   - **Map Compare / Diff overlay** against any baseline `.p6m`/`.pvm`
   - Pure vector interactive 3D surface plot (drag to orbit, wheel to zoom, double-click to reset) — zero OpenGL dependency

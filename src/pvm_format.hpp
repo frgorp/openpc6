@@ -200,6 +200,34 @@ bool replace_table_with_source(const PvmDeviceMap& src_dev, size_t src_table_idx
                                PvmDeviceMap& dst_dev, size_t dst_table_idx,
                                bool enforce_ex_limits, std::string& err);
 
+// Combined table math for fuel (multiplicative) and ignition (additive):
+//   - Fuel (%):     Total = ((1 + Base/100) * (1 + User/100) - 1) * 100
+//                   User  = ((1 + Target/100) / (1 + Base/100) - 1) * 100
+//   - Ignition (°): Total = Base + User, User = Target - Base
+inline float combine_pc6_base_and_user(float base_val, float user_val, bool is_ignition) {
+    if (is_ignition) return base_val + user_val;
+    return ((1.0f + base_val * 0.01f) * (1.0f + user_val * 0.01f) - 1.0f) * 100.0f;
+}
+
+inline float uncombine_pc6_target_from_base(float target_val, float base_val, bool is_ignition) {
+    if (is_ignition) return target_val - base_val;
+    float denom = 1.0f + base_val * 0.01f;
+    if (denom <= 0.01f) return target_val - base_val;
+    return ((1.0f + target_val * 0.01f) / denom - 1.0f) * 100.0f;
+}
+
+// Batch-apply a source table across ALL matching Fuel/Ignition tables (e.g. G1..G6) in dst_dev,
+// bilinearly resampling onto each table's native axes and optionally factoring out matching PC6
+// BaseFuel (multiplicative) / BaseIgn (additive) so combined output matches the source target.
+bool apply_table_to_all_matching(const PvmDeviceMap& src_dev, size_t src_table_idx,
+                                 PvmDeviceMap& dst_dev,
+                                 bool subtract_base_table,
+                                 bool enforce_ex_limits,
+                                 float fuel_lo, float fuel_hi,
+                                 float ign_lo, float ign_hi,
+                                 size_t* out_updated_count,
+                                 std::string& err);
+
 // Create a realistic Yamaha FZ6 (2004-2009) PC6-22014 starter map (Fuel + Ignition + Base tables).
 PvmFile create_fz6_default_map();
 

@@ -1350,6 +1350,102 @@ bool replace_table_with_source(const PvmDeviceMap& src_dev, size_t src_table_idx
     return true;
 }
 
+namespace {
+
+float sample_table_2d(const PvmDeviceMap& dev, const PvmTable& tbl, float qx, float qy) {
+    if (tbl.x_axis_index < 0 || static_cast<size_t>(tbl.x_axis_index) >= dev.axes.size()) return 0.0f;
+    const auto& sx = dev.axes[tbl.x_axis_index].values;
+    if (sx.size() != tbl.nx || tbl.nx == 0) return 0.0f;
+    auto at = [&](size_t y, size_t x) -> float {
+        size_t idx = y * tbl.nx + x;
+        return idx < tbl.values.size() ? tbl.values[idx] : 0.0f;
+    };
+    size_t x0 = 0, x1 = 0;
+    float tx = 0.0f;
+    axis_bracket(sx, qx, x0, x1, tx);
+    if (tbl.dimension == 1 && tbl.y_axis_index >= 0 &&
+        static_cast<size_t>(tbl.y_axis_index) < dev.axes.size() && tbl.ny > 0) {
+        const auto& sy = dev.axes[tbl.y_axis_index].values;
+        size_t y0 = 0, y1 = 0;
+        float ty = 0.0f;
+        axis_bracket(sy, qy, y0, y1, ty);
+        float top = at(y0, x0) + (at(y0, x1) - at(y0, x0)) * tx;
+        float bot = at(y1, x0) + (at(y1, x1) - at(y1, x0)) * tx;
+        return top + (bot - top) * ty;
+    }
+    return at(0, x0) + (at(0, x1) - at(0, x0)) * tx;
+}
+
+} // namespace
+
+bool apply_table_to_all_matching(const PvmDeviceMap& src_dev, size_t src_table_idx,
+                                 PvmDeviceMap& dst_dev,
+                                 bool subtract_base_table,
+                                 bool enforce_ex_limits,
+                                 float fuel_lo, float fuel_hi,
+                                 float ign_lo, float ign_hi,
+                                 size_t* out_updated_count,
+                                 std::string& err) {
+    if (src_table_idx >= src_dev.tables.size()) { err = "Invalid source table index"; return false; }
+    const auto& src = src_dev.tables[src_table_idx];
+    bool is_ign = (src.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment) ||
+                   src.table_class == static_cast<uint8_t>(PvmTableClass::BaseIgnitionAdjustment));
+    uint8_t target_cls = is_ign ? static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment)
+                                : static_cast<uint8_t>(PvmTableClass::FuelAdjustment);
+    uint8_t base_cls   = is_ign ? static_cast<uint8_t>(PvmTableClass::BaseIgnitionAdjustment)
+                                : static_cast<uint8_t>(PvmTableClass::BaseFuelAdjustment);
+
+    size_t updated = 0;
+    for (size_t di = 0; di < dst_dev.tables.size(); ++di) {
+        auto& dst = dst_dev.tables[di];
+        if (dst.table_class != target_cls) continue;
+        if (dst.x_axis_index < 0 || static_cast<size_t>(dst.x_axis_index) >= dst_dev.axes.size()) continue;
+        const auto& dx = dst_dev.axes[dst.x_axis_index].values;
+        bool dst_2d = (dst.dimension == 1 && dst.y_axis_index >= 0 &&
+                       static_cast<size_t>(dst.y_axis_index) < dst_dev.axes.size() && dst.ny > 0);
+        const std::vector<float>* dy = dst_2d ? &dst_dev.axes[dst.y_axis_index].values : nullptr;
+
+        // Find matching Base Fuel / Base Ignition table for this gear slot (if requested)
+        const PvmTable* base_tbl = nullptr;
+        if (subtract_base_table) {
+            for (const auto& bt : dst_dev.tables) {
+                if (bt.table_class != base_cls || bt.position != dst.position) continue;
+                if (bt.gears_mask == dst.gears_mask) { base_tbl = &bt; break; }
+                if (!base_tbl && (bt.gears_mask & dst.gears_mask) != 0) base_tbl = &bt;
+            }
+        }
+
+        dst.values.resize(dst.nx * dst.ny, 0.0f);
+        for (size_t y = 0; y < dst.ny; ++y) {
+            float qy = (dy && y < dy->size()) ? (*dy)[y] : 0.0f;
+            for (size_t x = 0; x < dst.nx; ++x) {
+                float qx = (x < dx.size()) ? dx[x] : 0.0f;
+                float v = sample_table_2d(src_dev, src, qx, qy);
+                if (base_tbl) {
+                    float bv = sample_table_2d(dst_dev, *base_tbl, qx, qy);
+                    v = uncombine_pc6_target_from_base(v, bv, is_ign);
+                }
+                v = std::round(v);
+                if (enforce_ex_limits) {
+                    v = is_ign ? std::clamp(v, ign_lo, ign_hi) : std::clamp(v, fuel_lo, fuel_hi);
+                } else {
+                    v = is_ign ? std::clamp(v, -25.0f, 25.0f) : std::clamp(v, -100.0f, 250.0f);
+                }
+                dst.values[y * dst.nx + x] = v;
+            }
+        }
+        ++updated;
+    }
+
+    if (updated == 0) {
+        err = is_ign ? "No user Ignition tables found in current map"
+                     : "No user Fuel tables found in current map";
+        return false;
+    }
+    if (out_updated_count) *out_updated_count = updated;
+    return true;
+}
+
 PvmFile load_fz6_base_map(std::string* out_source_label) {
     const std::string exe_dir = get_executable_dir();
     static const char* kNames[] = {
@@ -1369,8 +1465,8 @@ PvmFile load_fz6_base_map(std::string* out_source_label) {
         PvmFile f;
         std::string err;
         if (load_pvm_file(path, f, err) && !f.devices.empty()) {
-            if (f.devices[0].map_type == 157 || f.devices[0].map_type == 0) {
-                f.devices[0].map_type = 22014; // Ready for PC6-22014
+            if (f.devices[0].map_type == 0) {
+                f.devices[0].map_type = 157; // Yamaha FZ6 MapType (PC6-22014B)
             }
             if (out_source_label) *out_source_label = path;
             return f;
@@ -1383,8 +1479,8 @@ PvmFile load_fz6_base_map(std::string* out_source_label) {
         PvmFile f;
         std::string err;
         if (parse_pvm_bytes(raw, f, err) && !f.devices.empty()) {
-            if (f.devices[0].map_type == 157 || f.devices[0].map_type == 0) {
-                f.devices[0].map_type = 22014;
+            if (f.devices[0].map_type == 0) {
+                f.devices[0].map_type = 157;
             }
             if (out_source_label) *out_source_label = std::string("Embedded Base Map (") + kLocalBaseMapName + ")";
             return f;

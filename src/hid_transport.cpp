@@ -406,7 +406,7 @@ public:
         std::memcpy(&flash_[0x6110], "FZ6-SIM-0022014", 15);
 
         // 2. DefaultAddressTable @ Flash 0x5000 (24B)
-        constexpr uint32_t kTableListAddr   = 0x80005000u;
+        constexpr uint32_t kTableListAddr   = 0x80006000u;
         constexpr uint32_t kFramAddrTbl     = 0x80006800u;
         constexpr uint32_t kRWFlashAddrTbl  = 0x00008000u;
         constexpr uint32_t kROFlashAddrTbl  = 0x00007000u;
