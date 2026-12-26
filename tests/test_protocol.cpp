@@ -249,6 +249,35 @@ static void test_simulator_end_to_end() {
         assert(verify_app[0] == 0xAA && verify_app[3] == 0xDD);
     }
 
+    // Verify auto-allocation of unconfigured FRAM feature slot (stock PC6 where AccelPump ptr == 0!)
+    {
+        // Zero out FeatureAddressTable::AccelPumpConfigurationAddress (+28) and clear kFeatureAccelPump flag
+        std::vector<uint8_t> zero4(4, 0);
+        assert(client.write_fram(sum.feature_addrs.address + 28, zero4, err));
+        assert(client.write_feature_flags(sum.feature_addrs.address, 0, err));
+
+        DeviceSummary fresh;
+        assert(client.read_device_summary(fresh, err));
+        assert(!fresh.accel_pump.present && fresh.accel_pump.address == 0);
+
+        AccelPumpConfig new_ap;
+        new_ap.mode = 0;
+        new_ap.roc_trigger = 50.0f;
+        new_ap.duration = 20;
+        new_ap.adjustment = 15;
+        assert(client.write_or_allocate_accel_pump(fresh, new_ap, true, err));
+        assert(new_ap.present && new_ap.address >= 0x80006800u && new_ap.address < 0x80007700u);
+
+        // Re-read from device and verify it persisted cleanly with kFeatureAccelPump enabled!
+        DeviceSummary verify;
+        assert(client.read_device_summary(verify, err));
+        assert(verify.accel_pump.present);
+        assert(verify.accel_pump.address == new_ap.address);
+        assert(std::fabs(verify.accel_pump.roc_trigger - 50.0f) < 0.01f);
+        assert(verify.accel_pump.duration == 20 && verify.accel_pump.adjustment == 15);
+        assert((verify.feature_addrs.flags & kFeatureAccelPump) != 0);
+    }
+
     std::cout << "[PASS] test_simulator_end_to_end\n";
 }
 

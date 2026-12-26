@@ -1134,6 +1134,8 @@ private:
             inp_ap_fuel_->value(buf);
             std::snprintf(buf, sizeof(buf), "%u", summary_.accel_pump.duration);
             inp_ap_dur_->value(buf);
+        } else {
+            chk_ap_en_->value(0); // Not yet allocated on stock PC6; auto-allocates FRAM slot on Write
         }
         if (summary_.quick_shift.present) {
             ch_qs_mode_->value(std::min(3, static_cast<int>(summary_.quick_shift.mode)));
@@ -1232,28 +1234,21 @@ private:
     void write_accel_pump_cfg() {
         if (!connected_ || !client_) { fl_message("Connect to a device first."); return; }
         AccelPumpConfig cfg = summary_.accel_pump;
+        bool was_allocated = cfg.present && cfg.address != 0;
         cfg.mode = 0; // AccelPumpMode::Simple (enable is controlled by FeatureAddressTable::Flags bit 0x10)
         cfg.roc_trigger = std::strtof(inp_ap_roc_->value(), nullptr);
         cfg.adjustment = static_cast<int8_t>(std::max(-50, std::min(50, std::atoi(inp_ap_fuel_->value()))));
         cfg.duration = static_cast<uint16_t>(std::max(0, std::atoi(inp_ap_dur_->value())));
         std::string err;
-        if (!client_->write_accel_pump(cfg, err)) {
+        if (!client_->write_or_allocate_accel_pump(summary_, cfg, chk_ap_en_->value() != 0, err)) {
             fl_alert("Write Accelerator Pump failed:\n%s", err.c_str());
             return;
         }
-        uint32_t new_flags = summary_.feature_addrs.flags;
-        if (chk_ap_en_->value()) new_flags |= kFeatureAccelPump;
-        else new_flags &= ~kFeatureAccelPump;
-        if (summary_.feature_addrs.address && new_flags != summary_.feature_addrs.flags) {
-            if (!client_->write_feature_flags(summary_.feature_addrs.address, new_flags, err)) {
-                fl_alert("Write FeatureFlags failed:\n%s", err.c_str());
-                return;
-            }
-            summary_.feature_addrs.flags = new_flags;
-        }
-        summary_.accel_pump = cfg;
         refresh_wire_log();
-        set_status("Accelerator Pump configuration & FeatureFlags written to PC6 FRAM.");
+        char abuf[16];
+        std::snprintf(abuf, sizeof(abuf), "0x%08X", cfg.address);
+        set_status(std::string(was_allocated ? "Accelerator Pump written to PC6 FRAM (" : "Allocated FRAM slot ") +
+                   abuf + ") & updated FeatureFlags.");
     }
 
     void write_quick_shift_cfg() {
@@ -1266,21 +1261,10 @@ private:
             cfg.kill_times_ms[i] = std::strtof(inp_qs_kill_[i]->value(), nullptr);
         }
         std::string err;
-        if (!client_->write_quick_shift(cfg, err)) {
+        if (!client_->write_or_allocate_quick_shift(summary_, cfg, err)) {
             fl_alert("Write Quick Shifter failed:\n%s", err.c_str());
             return;
         }
-        uint32_t new_flags = summary_.feature_addrs.flags;
-        if (cfg.mode != 0) new_flags |= kFeatureQuickShift;
-        else new_flags &= ~kFeatureQuickShift;
-        if (summary_.feature_addrs.address && new_flags != summary_.feature_addrs.flags) {
-            if (!client_->write_feature_flags(summary_.feature_addrs.address, new_flags, err)) {
-                fl_alert("Write FeatureFlags failed:\n%s", err.c_str());
-                return;
-            }
-            summary_.feature_addrs.flags = new_flags;
-        }
-        summary_.quick_shift = cfg;
         refresh_wire_log();
         set_status("Quick Shifter configuration written to PC6 FRAM.");
     }
@@ -1293,21 +1277,10 @@ private:
         cfg.activate_timer_s = std::strtof(inp_lc_timer_->value(), nullptr);
         cfg.enable_map_pos = static_cast<uint8_t>(std::max(0, std::atoi(inp_lc_mappos_->value())));
         std::string err;
-        if (!client_->write_launch_control(cfg, err)) {
+        if (!client_->write_or_allocate_launch_control(summary_, cfg, err)) {
             fl_alert("Write Launch Control failed:\n%s", err.c_str());
             return;
         }
-        uint32_t new_flags = summary_.feature_addrs.flags;
-        if (cfg.arm_mode != 0) new_flags |= kFeatureLaunchControl;
-        else new_flags &= ~kFeatureLaunchControl;
-        if (summary_.feature_addrs.address && new_flags != summary_.feature_addrs.flags) {
-            if (!client_->write_feature_flags(summary_.feature_addrs.address, new_flags, err)) {
-                fl_alert("Write FeatureFlags failed:\n%s", err.c_str());
-                return;
-            }
-            summary_.feature_addrs.flags = new_flags;
-        }
-        summary_.launch_ctrl = cfg;
         refresh_wire_log();
         set_status("Launch Control configuration written to PC6 FRAM.");
     }

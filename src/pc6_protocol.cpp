@@ -904,6 +904,240 @@ bool Pc6Client::write_launch_control(const LaunchControlConfig& cfg, std::string
     return update_device(err);
 }
 
+bool Pc6Client::allocate_feature_fram_slot(DeviceSummary& summary,
+                                           uint32_t feature_ptr_offset,
+                                           uint32_t struct_size,
+                                           const std::vector<uint8_t>& initial_struct_bytes,
+                                           uint32_t& out_fram_addr,
+                                           std::string& err) {
+    if (!is_valid_fram_addr(summary.default_addrs.fram_addr_table_addr)) {
+        err = "Device has no FramAddressTable (0x80006800)";
+        return false;
+    }
+    if (struct_size < 4 || initial_struct_bytes.size() != struct_size) {
+        err = "Invalid feature struct size for FRAM allocation";
+        return false;
+    }
+
+    // 1. Read FramAddressTable and find the highest used byte across ALL existing FRAM configs.
+    std::vector<uint8_t> fat_raw;
+    if (!read_memory(summary.default_addrs.fram_addr_table_addr, 68, fat_raw, err)) return false;
+    uint32_t fat_sz = rd_u32(fat_raw.data());
+    if (fat_sz < 8 || fat_sz > 68) fat_sz = 68;
+
+    uint32_t fat_off = summary.default_addrs.fram_addr_table_addr & 0x7FFFu;
+    uint32_t high_water = fat_off + fat_sz;
+    bool use_hi_bit = false;
+
+    auto scan_child = [&](uint32_t raw_ptr) {
+        if (raw_ptr == 0 || raw_ptr == 0xFFFFFFFFu) return;
+        if ((raw_ptr & 0x80000000u) != 0) use_hi_bit = true;
+        uint32_t p = norm_fram_addr(raw_ptr);
+        if (!is_valid_fram_addr(p)) return;
+        uint32_t off = p & 0x7FFFu;
+        std::vector<uint8_t> hdr;
+        std::string tmp_err;
+        uint32_t csz = 64;
+        if (read_memory(p, 4, hdr, tmp_err)) {
+            uint32_t s = rd_u32(hdr.data());
+            if (s >= 4 && s <= 1024) csz = s;
+        }
+        high_water = std::max(high_water, off + csz);
+    };
+
+    for (uint32_t off = 4; off + 4 <= fat_sz; off += 4) {
+        scan_child(rd_u32(fat_raw.data() + off));
+    }
+
+    // 2. Scan existing FeatureAddressTable (if present) so we never overlap any existing feature struct.
+    std::vector<uint8_t> ft_raw;
+    uint32_t ft_addr = summary.fram_addrs.feature_addr_table;
+    uint32_t ft_sz = 0;
+    if (is_valid_fram_addr(ft_addr)) {
+        if (!read_memory(ft_addr, 44, ft_raw, err)) return false;
+        ft_sz = rd_u32(ft_raw.data());
+        if (ft_sz < 8 || ft_sz > 44) ft_sz = 44;
+        high_water = std::max(high_water, (ft_addr & 0x7FFFu) + ft_sz);
+        for (uint32_t off = 8; off + 4 <= ft_sz; off += 4) {
+            scan_child(rd_u32(ft_raw.data() + off));
+        }
+    }
+
+    auto align4 = [](uint32_t v) { return (v + 3u) & ~3u; };
+    auto encode_ptr = [&](uint32_t off) -> uint32_t {
+        return use_hi_bit ? (off | 0x80000000u) : off;
+    };
+
+    // 3. Ensure FeatureAddressTable exists and is large enough to hold feature_ptr_offset + 4.
+    if (!is_valid_fram_addr(ft_addr) || ft_sz < feature_ptr_offset + 4) {
+        uint32_t new_ft_off = align4(std::max<uint32_t>(high_water, 0x6800u));
+        if (new_ft_off + 44u + struct_size + 4u > 0x7700u) {
+            err = "Not enough free FRAM config space (0x6800..0x7700) to allocate FeatureAddressTable";
+            return false;
+        }
+        std::vector<uint8_t> new_ft(44, 0);
+        if (!ft_raw.empty() && ft_sz >= 4) {
+            std::memcpy(new_ft.data(), ft_raw.data(), std::min<size_t>(ft_sz, 44));
+        }
+        wr_u32(&new_ft[0], 44u);
+        uint32_t new_ft_addr = new_ft_off | 0x80000000u;
+        if (!write_fram(new_ft_addr, new_ft, err)) return false;
+
+        std::vector<uint8_t> ptr_bytes(4, 0);
+        wr_u32(ptr_bytes.data(), encode_ptr(new_ft_off));
+        if (!write_fram(summary.default_addrs.fram_addr_table_addr + 4, ptr_bytes, err)) return false;
+
+        ft_addr = new_ft_addr;
+        summary.fram_addrs.feature_addr_table = new_ft_addr;
+        summary.feature_addrs.address = new_ft_addr;
+        summary.feature_addrs.size = 44;
+        high_water = new_ft_off + 44u;
+    }
+
+    // 4. Allocate the feature struct strictly after all existing FRAM configs (below Notes @ 0x7800).
+    uint32_t new_off = align4(std::max<uint32_t>(high_water, 0x6800u));
+    if (new_off < 0x6800u || new_off + struct_size > 0x7700u) {
+        err = "Not enough free FRAM config space (0x6800..0x7700) to allocate feature config";
+        return false;
+    }
+    uint32_t new_addr = new_off | 0x80000000u;
+
+    // Write struct data FIRST so the PC6 never sees a pointer to uninitialized bytes.
+    if (!write_fram(new_addr, initial_struct_bytes, err)) return false;
+
+    // Publish the 4-byte FRAM pointer in FeatureAddressTable.
+    std::vector<uint8_t> ptr_bytes(4, 0);
+    wr_u32(ptr_bytes.data(), encode_ptr(new_off));
+    if (!write_fram(ft_addr + feature_ptr_offset, ptr_bytes, err)) return false;
+
+    out_fram_addr = new_addr;
+    return true;
+}
+
+bool Pc6Client::write_or_allocate_accel_pump(DeviceSummary& summary, AccelPumpConfig& cfg, bool enabled, std::string& err) {
+    std::vector<uint8_t> b(10, 0);
+    wr_u32(&b[0], 10);
+    b[4] = cfg.mode;
+    int16_t roc = static_cast<int16_t>(std::round(cfg.roc_trigger * 10.0f));
+    wr_u16(&b[5], static_cast<uint16_t>(roc));
+    wr_u16(&b[7], cfg.duration);
+    b[9] = static_cast<uint8_t>(cfg.adjustment);
+
+    uint32_t addr = norm_fram_addr(cfg.address);
+    if (!cfg.present || !is_valid_fram_addr(addr)) {
+        uint32_t new_addr = 0;
+        if (!allocate_feature_fram_slot(summary, 28, 10, b, new_addr, err)) return false;
+        cfg.present = true;
+        cfg.address = new_addr;
+        cfg.size = 10;
+        summary.feature_addrs.accel_pump = new_addr;
+    } else {
+        trim_config_blob(b, cfg.size);
+        if (!write_fram(addr, b, err)) return false;
+    }
+
+    uint32_t new_flags = summary.feature_addrs.flags;
+    if (enabled) new_flags |= kFeatureAccelPump;
+    else new_flags &= ~kFeatureAccelPump;
+    if (is_valid_fram_addr(summary.feature_addrs.address)) {
+        std::vector<uint8_t> fb(4, 0);
+        wr_u32(fb.data(), new_flags);
+        if (!write_fram(summary.feature_addrs.address + 4, fb, err)) return false;
+        summary.feature_addrs.flags = new_flags;
+    }
+    summary.accel_pump = cfg;
+    if (!clear_errors(err)) return false;
+    return update_device(err);
+}
+
+bool Pc6Client::write_or_allocate_quick_shift(DeviceSummary& summary, QuickShiftConfig& cfg, std::string& err) {
+    std::vector<uint8_t> b(35, 0);
+    wr_u32(&b[0], 35);
+    b[4] = cfg.input_channel;
+    b[5] = cfg.trigger_edge;
+    b[6] = cfg.mode;
+    wr_u16(&b[7], cfg.min_rpm);
+    wr_u16(&b[9], cfg.filter_time);
+    for (int i = 0; i < 5; ++i) {
+        float ms = std::max(0.0f, cfg.kill_times_ms[i]);
+        wr_u32(&b[11 + i * 4], static_cast<uint32_t>(std::round(ms * 1000.0f)));
+    }
+    for (int i = 0; i < 4; ++i) b[31 + i] = cfg.channel_modes[i];
+
+    uint32_t addr = norm_fram_addr(cfg.address);
+    if (!cfg.present || !is_valid_fram_addr(addr)) {
+        uint32_t new_addr = 0;
+        if (!allocate_feature_fram_slot(summary, 12, 35, b, new_addr, err)) return false;
+        cfg.present = true;
+        cfg.address = new_addr;
+        cfg.size = 35;
+        summary.feature_addrs.quick_shifter = new_addr;
+    } else {
+        trim_config_blob(b, cfg.size);
+        if (!write_fram(addr, b, err)) return false;
+    }
+
+    uint32_t new_flags = summary.feature_addrs.flags;
+    if (cfg.mode != 0) new_flags |= kFeatureQuickShift;
+    else new_flags &= ~kFeatureQuickShift;
+    if (is_valid_fram_addr(summary.feature_addrs.address)) {
+        std::vector<uint8_t> fb(4, 0);
+        wr_u32(fb.data(), new_flags);
+        if (!write_fram(summary.feature_addrs.address + 4, fb, err)) return false;
+        summary.feature_addrs.flags = new_flags;
+    }
+    summary.quick_shift = cfg;
+    if (!clear_errors(err)) return false;
+    return update_device(err);
+}
+
+bool Pc6Client::write_or_allocate_launch_control(DeviceSummary& summary, LaunchControlConfig& cfg, std::string& err) {
+    std::vector<uint8_t> b(33, 0);
+    wr_u32(&b[0], 33);
+    wr_u16(&b[4], cfg.rpm);
+    for (int i = 0; i < 4; ++i) {
+        b[6 + i] = cfg.ch_enabled[i] ? 1 : 0;
+        wr_u16(&b[10 + i * 2], cfg.ch_rpm_offset[i]);
+    }
+    b[18] = cfg.enable_map_pos;
+    b[19] = cfg.arm_mode;
+    b[20] = cfg.can_mode;
+    int32_t timer_ms = static_cast<int32_t>(std::round(static_cast<double>(cfg.activate_timer_s) * 1000.0));
+    wr_u32(&b[21], static_cast<uint32_t>(timer_ms));
+    b[25] = cfg.arm_switch.input_channel;
+    b[26] = cfg.arm_switch.trigger_state;
+    wr_u16(&b[27], cfg.arm_switch.filter_time);
+    b[29] = cfg.activate_switch.input_channel;
+    b[30] = cfg.activate_switch.trigger_state;
+    wr_u16(&b[31], cfg.activate_switch.filter_time);
+
+    uint32_t addr = norm_fram_addr(cfg.address);
+    if (!cfg.present || !is_valid_fram_addr(addr)) {
+        uint32_t new_addr = 0;
+        if (!allocate_feature_fram_slot(summary, 36, 33, b, new_addr, err)) return false;
+        cfg.present = true;
+        cfg.address = new_addr;
+        cfg.size = 33;
+        summary.feature_addrs.launch_control = new_addr;
+    } else {
+        trim_config_blob(b, cfg.size);
+        if (!write_fram(addr, b, err)) return false;
+    }
+
+    uint32_t new_flags = summary.feature_addrs.flags;
+    if (cfg.arm_mode != 0) new_flags |= kFeatureLaunchControl;
+    else new_flags &= ~kFeatureLaunchControl;
+    if (is_valid_fram_addr(summary.feature_addrs.address)) {
+        std::vector<uint8_t> fb(4, 0);
+        wr_u32(fb.data(), new_flags);
+        if (!write_fram(summary.feature_addrs.address + 4, fb, err)) return false;
+        summary.feature_addrs.flags = new_flags;
+    }
+    summary.launch_ctrl = cfg;
+    if (!clear_errors(err)) return false;
+    return update_device(err);
+}
+
 // ============================================================================
 // Flash Sector Table, S-Record/Binary Loader, Dump Flash & Bootloader Flashing
 // Verified against DJ.Devices.PC5.BaseDevice & BaseBootUsbDriver.

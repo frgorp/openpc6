@@ -298,6 +298,21 @@ public:
     bool write_quick_shift(const QuickShiftConfig& cfg, std::string& err);
     bool write_launch_control(const LaunchControlConfig& cfg, std::string& err);
 
+    // Dynamically allocate a FRAM config slot (0x6800..0x7700) when a stock PC6 has pointer == 0
+    // for AccelPump, QuickShift, or LaunchControl (mirrors Dynojet DataFileWriter behavior).
+    bool allocate_feature_fram_slot(DeviceSummary& summary,
+                                    uint32_t feature_ptr_offset,
+                                    uint32_t struct_size,
+                                    const std::vector<uint8_t>& initial_struct_bytes,
+                                    uint32_t& out_fram_addr,
+                                    std::string& err);
+
+    // High-level writers that auto-allocate FRAM space if the feature was unconfigured (pointer == 0)
+    // and update FeatureAddressTable::Flags + ClearErrors + UpdateDevice.
+    bool write_or_allocate_accel_pump(DeviceSummary& summary, AccelPumpConfig& cfg, bool enabled, std::string& err);
+    bool write_or_allocate_quick_shift(DeviceSummary& summary, QuickShiftConfig& cfg, std::string& err);
+    bool write_or_allocate_launch_control(DeviceSummary& summary, LaunchControlConfig& cfg, std::string& err);
+
     // Firmware dump & bootloader flashing (verified from BaseBootUsbDriver / BaseDevice).
     using ProgressCallback = std::function<void(int pct, const std::string& stage)>;
     bool dump_flash(uint32_t start_addr, uint32_t length, std::vector<uint8_t>& out,
