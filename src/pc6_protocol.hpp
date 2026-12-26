@@ -124,6 +124,7 @@ struct DeviceConfig {
 
 struct ExConfig {
     bool present = false;
+    bool has_limits = false;
     float min_tps = 0.0f;
     float max_tps = 100.0f;
     uint32_t min_rpm = 0;

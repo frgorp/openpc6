@@ -675,12 +675,13 @@ bool parse_djm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::strin
         int32_t tbl_cnt = rd_i32(&bytes[4]);
         int32_t row_cnt = rd_i32(&bytes[8]);
         int32_t col_cnt = rd_i32(&bytes[12]);
-        int32_t map_type = rd_i32(&bytes[40]);
+        int32_t raw_map_type = rd_i32(&bytes[40]);
         int32_t notes_sz = rd_i32(&bytes[44]);
         int32_t notes_off = rd_i32(&bytes[48]);
-        if (map_type >= 2000 && map_type < 3000) map_type -= 2000;
-        else if (map_type >= 1100 && map_type < 2000) map_type -= 1000;
-        dev.map_type = map_type;
+        bool pc3_fuel_only = (raw_map_type >= 1100 && raw_map_type < 2000);
+        bool pc3_fuel_ign  = (raw_map_type >= 2000 && raw_map_type < 3000);
+        dev.map_type = pc3_fuel_ign ? (raw_map_type - 2000)
+                                    : (pc3_fuel_only ? (raw_map_type - 1000) : raw_map_type);
 
         if (tbl_cnt <= 0 || tbl_cnt > 8 || row_cnt <= 0 || row_cnt >= 192 || col_cnt <= 0 || col_cnt >= 192) {
             err = "Invalid DJM v201 header dimensions";
@@ -700,49 +701,48 @@ bool parse_djm_bytes(const std::vector<uint8_t>& bytes, PvmFile& out, std::strin
         }
         dev.axes.push_back(std::move(tps_ax));
 
-        PvmAxis rpm_ax;
-        rpm_ax.channel = static_cast<uint8_t>(PvmAxisChannel::EngineRPM);
-        rpm_ax.values.resize(static_cast<size_t>(row_cnt));
+        if (pc3_fuel_only || pc3_fuel_ign) {
+            PvmAxis rpm_ax;
+            rpm_ax.channel = static_cast<uint8_t>(PvmAxisChannel::EngineRPM);
+            rpm_ax.values.resize(static_cast<size_t>(row_cnt));
 
-        size_t row_stride = 4u + static_cast<size_t>(tbl_cnt) * static_cast<size_t>(col_cnt) * 4u;
-        if (pos + static_cast<size_t>(row_cnt) * row_stride > bytes.size()) {
-            err = "Truncated DJM v201 table rows";
-            return false;
-        }
+            size_t row_stride = 4u + static_cast<size_t>(tbl_cnt) * static_cast<size_t>(col_cnt) * 4u;
+            if (pos + static_cast<size_t>(row_cnt) * row_stride > bytes.size()) {
+                err = "Truncated DJM v201 table rows";
+                return false;
+            }
 
-        std::vector<PvmTable> tbls(static_cast<size_t>(tbl_cnt));
-        for (int ti = 0; ti < tbl_cnt; ++ti) {
-            auto& tbl = tbls[static_cast<size_t>(ti)];
-            tbl.position = 1;
-            tbl.dimension = 1;
-            tbl.gears_mask = 0x3F;
-            tbl.device_channels_mask = 0x0F;
-            tbl.table_class = (ti == 1)
-                ? static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment)
-                : static_cast<uint8_t>(PvmTableClass::FuelAdjustment);
-            tbl.channel = (ti == 1)
-                ? static_cast<uint8_t>(PvmTableChannel::IgnitionAdjustment0)
-                : static_cast<uint8_t>(PvmTableChannel::FuelAdjustment0);
-            tbl.x_axis_index = 0;
-            tbl.y_axis_index = 1;
-            tbl.nx = static_cast<size_t>(col_cnt);
-            tbl.ny = static_cast<size_t>(row_cnt);
-            tbl.values.assign(tbl.nx * tbl.ny, 0.0f);
-        }
+            PvmTable fuel_tbl;
+            fuel_tbl.position = 1; fuel_tbl.dimension = 1; fuel_tbl.gears_mask = 0x3F; fuel_tbl.device_channels_mask = 0x0F;
+            fuel_tbl.table_class = static_cast<uint8_t>(PvmTableClass::FuelAdjustment);
+            fuel_tbl.channel = static_cast<uint8_t>(PvmTableChannel::FuelAdjustment0);
+            fuel_tbl.x_axis_index = 0; fuel_tbl.y_axis_index = 1;
+            fuel_tbl.nx = static_cast<size_t>(col_cnt); fuel_tbl.ny = static_cast<size_t>(row_cnt);
+            fuel_tbl.values.assign(fuel_tbl.nx * fuel_tbl.ny, 0.0f);
 
-        for (int r = 0; r < row_cnt; ++r) {
-            rpm_ax.values[static_cast<size_t>(r)] = static_cast<float>(rd_i32(&bytes[pos]));
-            pos += 4;
-            for (int ti = 0; ti < tbl_cnt; ++ti) {
-                for (int c = 0; c < col_cnt; ++c) {
-                    tbls[static_cast<size_t>(ti)].values[static_cast<size_t>(r) * static_cast<size_t>(col_cnt) + static_cast<size_t>(c)] =
-                        static_cast<float>(rd_i32(&bytes[pos]));
-                    pos += 4;
+            PvmTable ign_tbl = fuel_tbl;
+            ign_tbl.table_class = static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment);
+            ign_tbl.channel = static_cast<uint8_t>(PvmTableChannel::IgnitionAdjustment0);
+
+            for (int r = 0; r < row_cnt; ++r) {
+                rpm_ax.values[static_cast<size_t>(r)] = static_cast<float>(rd_i32(&bytes[pos]));
+                pos += 4;
+                for (int ti = 0; ti < tbl_cnt; ++ti) {
+                    for (int c = 0; c < col_cnt; ++c) {
+                        int32_t v = rd_i32(&bytes[pos]);
+                        pos += 4;
+                        if (ti == 0) {
+                            fuel_tbl.values[static_cast<size_t>(r) * static_cast<size_t>(col_cnt) + static_cast<size_t>(c)] = static_cast<float>(v);
+                        } else if (ti == 1 && pc3_fuel_ign) {
+                            ign_tbl.values[static_cast<size_t>(r) * static_cast<size_t>(col_cnt) + static_cast<size_t>(c)] = static_cast<float>(v);
+                        }
+                    }
                 }
             }
+            dev.axes.push_back(std::move(rpm_ax));
+            dev.tables.push_back(std::move(fuel_tbl));
+            dev.tables.push_back(std::move(ign_tbl));
         }
-        dev.axes.push_back(std::move(rpm_ax));
-        for (auto& tbl : tbls) dev.tables.push_back(std::move(tbl));
 
         if (notes_off > 0 && notes_sz > 0 &&
             static_cast<uint64_t>(notes_off) + static_cast<uint64_t>(notes_sz) <= bytes.size()) {

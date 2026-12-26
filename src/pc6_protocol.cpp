@@ -328,6 +328,7 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
                         out.ex_cfg.min_rpm = rd_u32(eb.data() + 12);
                         out.ex_cfg.max_rpm = rd_u32(eb.data() + 16);
                         out.ex_cfg.flags = (sz >= 22) ? rd_u16(eb.data() + 20) : 0;
+                        out.ex_cfg.has_limits = (sz >= 38);
                         out.ex_cfg.max_fuel_change = (sz >= 26) ? rd_i32(eb.data() + 22) : 0;
                         out.ex_cfg.min_fuel_change = (sz >= 30) ? rd_i32(eb.data() + 26) : 0;
                         out.ex_cfg.max_ign_change  = (sz >= 34) ? rd_i32(eb.data() + 30) : 0;
@@ -343,7 +344,9 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
         std::vector<uint8_t> rw;
         std::string tmp_err;
         if (read_memory(out.default_addrs.rw_flash_addr_table_addr, 20, rw, tmp_err)) {
-            uint32_t dev_addr = rd_u32(rw.data() + 4);
+            uint32_t rwsz = rd_u32(rw.data());
+            if (rwsz == 0 || rwsz > 20) rwsz = 20;
+            uint32_t dev_addr = (rwsz >= 8) ? rd_u32(rw.data() + 4) : 0;
             if (is_valid_flash_addr(dev_addr)) {
                 std::vector<uint8_t> db;
                 if (read_memory(dev_addr, 24, db, tmp_err)) {
@@ -389,18 +392,20 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
             if (is_valid_fram_addr(out.fram_addrs.tps_config)) {
                 std::vector<uint8_t> tb;
                 if (read_memory(out.fram_addrs.tps_config, 52, tb, tmp_err)) {
+                    uint32_t tsz = rd_u32(tb.data() + 0);
+                    if (tsz == 0 || tsz > 52) tsz = 52;
                     out.tps_cfg.present = true;
                     out.tps_cfg.address = out.fram_addrs.tps_config;
-                    out.tps_cfg.size = rd_u32(tb.data() + 0);
-                    out.tps_cfg.mode = tb[4];
-                    out.tps_cfg.analog_channel = tb[5];
-                    out.tps_cfg.sample_interval = rd_u16(tb.data() + 6);
-                    out.tps_cfg.average_count = tb[8];
-                    out.tps_cfg.roc_interval = rd_u16(tb.data() + 9);
-                    out.tps_cfg.num_translations = tb[11];
+                    out.tps_cfg.size = tsz;
+                    if (tsz >= 5)  out.tps_cfg.mode = tb[4];
+                    if (tsz >= 6)  out.tps_cfg.analog_channel = tb[5];
+                    if (tsz >= 8)  out.tps_cfg.sample_interval = rd_u16(tb.data() + 6);
+                    if (tsz >= 9)  out.tps_cfg.average_count = tb[8];
+                    if (tsz >= 11) out.tps_cfg.roc_interval = rd_u16(tb.data() + 9);
+                    if (tsz >= 12) out.tps_cfg.num_translations = tb[11];
                     for (int i = 0; i < 10; ++i) {
-                        out.tps_cfg.voltages_mv[i] = rd_u16(tb.data() + 12 + i * 2);
-                        out.tps_cfg.tps_x10[i] = rd_u16(tb.data() + 32 + i * 2);
+                        if (tsz >= static_cast<uint32_t>(14 + i * 2)) out.tps_cfg.voltages_mv[i] = rd_u16(tb.data() + 12 + i * 2);
+                        if (tsz >= static_cast<uint32_t>(34 + i * 2)) out.tps_cfg.tps_x10[i] = rd_u16(tb.data() + 32 + i * 2);
                     }
                 }
             }
@@ -409,47 +414,57 @@ bool Pc6Client::read_device_summary(DeviceSummary& out, std::string& err) {
             if (is_valid_fram_addr(out.fram_addrs.feature_addr_table)) {
                 std::vector<uint8_t> ft;
                 if (read_memory(out.fram_addrs.feature_addr_table, 44, ft, tmp_err)) {
+                    uint32_t fsz = rd_u32(ft.data() + 0);
+                    if (fsz == 0 || fsz > 44) fsz = 44;
                     out.feature_addrs.address = out.fram_addrs.feature_addr_table;
-                    out.feature_addrs.size = rd_u32(ft.data() + 0);
-                    out.feature_addrs.flags = rd_u32(ft.data() + 4);
-                    out.feature_addrs.map_switch = norm_fram_addr(rd_u32(ft.data() + 8));
-                    out.feature_addrs.quick_shifter = norm_fram_addr(rd_u32(ft.data() + 12));
-                    out.feature_addrs.rev_limiter = norm_fram_addr(rd_u32(ft.data() + 16));
-                    out.feature_addrs.rev_xtend = norm_fram_addr(rd_u32(ft.data() + 20));
-                    out.feature_addrs.start_fuel = norm_fram_addr(rd_u32(ft.data() + 24));
-                    out.feature_addrs.accel_pump = norm_fram_addr(rd_u32(ft.data() + 28));
-                    out.feature_addrs.auto_tune = norm_fram_addr(rd_u32(ft.data() + 32));
-                    out.feature_addrs.launch_control = norm_fram_addr(rd_u32(ft.data() + 36));
-                    out.feature_addrs.speed_limiter = norm_fram_addr(rd_u32(ft.data() + 40));
+                    out.feature_addrs.size = fsz;
+                    if (fsz >= 8)  out.feature_addrs.flags = rd_u32(ft.data() + 4);
+                    if (fsz >= 12) out.feature_addrs.map_switch = norm_fram_addr(rd_u32(ft.data() + 8));
+                    if (fsz >= 16) out.feature_addrs.quick_shifter = norm_fram_addr(rd_u32(ft.data() + 12));
+                    if (fsz >= 20) out.feature_addrs.rev_limiter = norm_fram_addr(rd_u32(ft.data() + 16));
+                    if (fsz >= 24) out.feature_addrs.rev_xtend = norm_fram_addr(rd_u32(ft.data() + 20));
+                    if (fsz >= 28) out.feature_addrs.start_fuel = norm_fram_addr(rd_u32(ft.data() + 24));
+                    if (fsz >= 32) out.feature_addrs.accel_pump = norm_fram_addr(rd_u32(ft.data() + 28));
+                    if (fsz >= 36) out.feature_addrs.auto_tune = norm_fram_addr(rd_u32(ft.data() + 32));
+                    if (fsz >= 40) out.feature_addrs.launch_control = norm_fram_addr(rd_u32(ft.data() + 36));
+                    if (fsz >= 44) out.feature_addrs.speed_limiter = norm_fram_addr(rd_u32(ft.data() + 40));
 
                     if (is_valid_fram_addr(out.feature_addrs.accel_pump)) {
                         std::vector<uint8_t> ap;
                         if (read_memory(out.feature_addrs.accel_pump, 10, ap, tmp_err)) {
+                            uint32_t asz = rd_u32(ap.data());
+                            if (asz == 0 || asz > 10) asz = 10;
                             out.accel_pump.present = true;
                             out.accel_pump.address = out.feature_addrs.accel_pump;
-                            out.accel_pump.size = rd_u32(ap.data());
-                            out.accel_pump.mode = ap[4];
-                            out.accel_pump.roc_trigger = rd_i16(ap.data() + 5) / 10.0f;
-                            out.accel_pump.duration = rd_u16(ap.data() + 7);
-                            out.accel_pump.adjustment = static_cast<int8_t>(ap[9]);
+                            out.accel_pump.size = asz;
+                            if (asz >= 5)  out.accel_pump.mode = ap[4];
+                            if (asz >= 7)  out.accel_pump.roc_trigger = rd_i16(ap.data() + 5) / 10.0f;
+                            if (asz >= 9)  out.accel_pump.duration = rd_u16(ap.data() + 7);
+                            if (asz >= 10) out.accel_pump.adjustment = static_cast<int8_t>(ap[9]);
                         }
                     }
 
                     if (is_valid_fram_addr(out.feature_addrs.quick_shifter)) {
                         std::vector<uint8_t> qs;
                         if (read_memory(out.feature_addrs.quick_shifter, 35, qs, tmp_err)) {
+                            uint32_t qsz = rd_u32(qs.data());
+                            if (qsz == 0 || qsz > 35) qsz = 35;
                             out.quick_shift.present = true;
                             out.quick_shift.address = out.feature_addrs.quick_shifter;
-                            out.quick_shift.size = rd_u32(qs.data());
-                            out.quick_shift.input_channel = qs[4];
-                            out.quick_shift.trigger_edge = qs[5];
-                            out.quick_shift.mode = qs[6];
-                            out.quick_shift.min_rpm = rd_u16(qs.data() + 7);
-                            out.quick_shift.filter_time = rd_u16(qs.data() + 9);
+                            out.quick_shift.size = qsz;
+                            if (qsz >= 5)  out.quick_shift.input_channel = qs[4];
+                            if (qsz >= 6)  out.quick_shift.trigger_edge = qs[5];
+                            if (qsz >= 7)  out.quick_shift.mode = qs[6];
+                            if (qsz >= 9)  out.quick_shift.min_rpm = rd_u16(qs.data() + 7);
+                            if (qsz >= 11) out.quick_shift.filter_time = rd_u16(qs.data() + 9);
                             for (int i = 0; i < 5; ++i) {
-                                out.quick_shift.kill_times_ms[i] = rd_u32(qs.data() + 11 + i * 4) / 1000.0f;
+                                if (qsz >= static_cast<uint32_t>(15 + i * 4)) {
+                                    out.quick_shift.kill_times_ms[i] = rd_u32(qs.data() + 11 + i * 4) / 1000.0f;
+                                }
                             }
-                            for (int i = 0; i < 4; ++i) out.quick_shift.channel_modes[i] = qs[31 + i];
+                            for (int i = 0; i < 4; ++i) {
+                                if (qsz >= static_cast<uint32_t>(32 + i)) out.quick_shift.channel_modes[i] = qs[31 + i];
+                            }
                         }
                     }
 
@@ -655,10 +670,12 @@ bool Pc6Client::write_map(const DeviceSummary& summary, const PvmDeviceMap& map_
 
     PvmDeviceMap map = map_in;
     if (enforce_pc6_limits) {
-        float fuel_hi = summary.ex_cfg.present ? static_cast<float>(summary.ex_cfg.max_fuel_change) : 15.0f;
-        float fuel_lo = summary.ex_cfg.present ? static_cast<float>(summary.ex_cfg.min_fuel_change) : -15.0f;
-        float ign_hi  = summary.ex_cfg.present ? static_cast<float>(summary.ex_cfg.max_ign_change)  : 8.0f;
-        float ign_lo  = summary.ex_cfg.present ? static_cast<float>(summary.ex_cfg.min_ign_change)  : -8.0f;
+        bool use_ex = summary.ex_cfg.present && summary.ex_cfg.has_limits &&
+                      (summary.ex_cfg.max_fuel_change != 0 || summary.ex_cfg.min_fuel_change != 0);
+        float fuel_hi = use_ex ? static_cast<float>(summary.ex_cfg.max_fuel_change) : 15.0f;
+        float fuel_lo = use_ex ? static_cast<float>(summary.ex_cfg.min_fuel_change) : -15.0f;
+        float ign_hi  = use_ex ? static_cast<float>(summary.ex_cfg.max_ign_change)  : 8.0f;
+        float ign_lo  = use_ex ? static_cast<float>(summary.ex_cfg.min_ign_change)  : -8.0f;
         if (fuel_lo > fuel_hi) std::swap(fuel_lo, fuel_hi);
         if (ign_lo > ign_hi) std::swap(ign_lo, ign_hi);
         for (auto& t : map.tables) {
