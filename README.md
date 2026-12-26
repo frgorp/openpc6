@@ -25,6 +25,9 @@ Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0
 ### USB V3 HID Wire Trace & Raw Flash/FRAM Hex Inspector
 ![Wire Trace and Memory Inspector](docs/screenshots/04_wire_memory.png)
 
+### Read-Only Wireshark-Style Firmware Inspector
+![Firmware Inspector](docs/screenshots/05_firmware_inspector.png)
+
 ## Features
 
 - **Native FLTK 1.4 single binary** (~1.4 MB Linux X11, ~2.1 MB static Windows x64 `.exe` using only built-in Windows OS DLLs) with both the desktop GUI and a full CLI.
@@ -46,6 +49,7 @@ Speaks Dynojet's native **USB V3 HID protocol** (`VID 0x10B6`, `PID 0x05F2` / `0
   - **Flash Dump & Custom Firmware Flashing**: Read-only full Flash backup (`.bin`) and Bootloader (`PID 0x0503`) custom firmware programming (`.bin` / Motorola S-Record `.s19`/`.rec`), with strict `< 0x6000` bootloader sector protection and read-modify-write preservation of RW/manufacturing Flash sectors.
 - **Built-in Yamaha FZ6 `PC6-22014` Hardware Simulator** (`--sim` or `[SIM]` in the device dropdown) for safe offline testing.
 - **USB V3 Wire Trace & Raw Flash/FRAM Hex Inspector** (see [PROTOCOL.md](PROTOCOL.md)).
+- **Read-Only Wireshark-Style Firmware Inspector**: Load any dumped `.bin` Flash backup (or read live Flash over USB) to browse a clickable structure/field tree alongside a color-coded, scroll-synced Hex + ASCII dump with bidirectional click-to-highlight for `DefaultAddressTable`, `Manufacturing`, `ROFlash` (`SystemInfo`, `EX` limits), `RWFlash` (`Device Config`), Bootloader, and Main Application regions.
 
 ## Build
 
@@ -86,7 +90,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 # Launch pre-connected to the built-in Yamaha FZ6 PC6-22014 simulator
 ./build/openpc6 --sim
 
-# Open directly to a specific tab (map, telemetry, device, debug)
+# Open directly to a specific tab (map, telemetry, device, debug, firmware)
 ./build/openpc6 --sim --tab telemetry
 
 # CLI commands (headless)

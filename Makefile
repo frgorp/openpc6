@@ -4,7 +4,7 @@ CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -ffunction-sections -fdata-sections
 LDFLAGS  ?= -Wl,--gc-sections
 
 CORE_SRCS := src/hid_transport.cpp src/usbv3.cpp src/pvm_format.cpp src/pc6_protocol.cpp
-GUI_SRCS  := src/map_widgets.cpp src/telemetry_widgets.cpp src/gui_app.cpp src/main.cpp
+GUI_SRCS  := src/map_widgets.cpp src/telemetry_widgets.cpp src/firmware_inspector.cpp src/gui_app.cpp src/main.cpp
 SRCS      := $(CORE_SRCS) $(GUI_SRCS)
 
 FLTK_SRC       ?= .deps/fltk-1.4.5

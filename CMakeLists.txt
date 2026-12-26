@@ -50,6 +50,7 @@ endif()
 add_executable(openpc6
     src/map_widgets.cpp
     src/telemetry_widgets.cpp
+    src/firmware_inspector.cpp
     src/gui_app.cpp
     src/main.cpp
 )

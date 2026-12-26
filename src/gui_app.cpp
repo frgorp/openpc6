@@ -1,4 +1,5 @@
 #include "gui_app.hpp"
+#include "firmware_inspector.hpp"
 #include "gui_theme.hpp"
 #include "hid_transport.hpp"
 #include "map_widgets.hpp"
@@ -122,9 +123,12 @@ public:
         }
 
         // Select initial tab if requested
-        if (opts.initial_tab >= 0 && opts.initial_tab < 4) {
-            Fl_Widget* tab_widgets[4] = {tab_map_, tab_telemetry_, tab_device_, tab_debug_};
+        if (opts.initial_tab >= 0 && opts.initial_tab < 5) {
+            Fl_Widget* tab_widgets[5] = {tab_map_, tab_telemetry_, tab_device_, tab_debug_, tab_firmware_};
             tabs_->value(tab_widgets[opts.initial_tab]);
+            if (opts.initial_tab == 4 && connected_ && !tab_firmware_->has_image()) {
+                read_live_flash_for_inspector();
+            }
         }
 
         Fl::add_timeout(0.10, poll_timer_cb, this);
@@ -174,6 +178,7 @@ private:
     Fl_Group* tab_telemetry_ = nullptr;
     Fl_Group* tab_device_ = nullptr;
     Fl_Group* tab_debug_ = nullptr;
+    FirmwareInspectorPanel* tab_firmware_ = nullptr;
 
     // ---- Map Editor Widgets ----
     Fl_Choice* table_choice_ = nullptr;
@@ -314,6 +319,11 @@ private:
             auto* self = static_cast<StudioWindow*>(u);
             if (self->tabs_->value() == self->tab_debug_) {
                 self->refresh_wire_log();
+            } else if (self->tabs_->value() == self->tab_firmware_) {
+                if (self->connected_ && !self->tab_firmware_->has_image() &&
+                    self->session_ && self->session_->is_simulator()) {
+                    self->read_live_flash_for_inspector();
+                }
             }
         }, this);
 
@@ -321,6 +331,9 @@ private:
         build_telemetry_tab(8, tab_y + 28, W - 16, tab_h - 28);
         build_device_tab(8, tab_y + 28, W - 16, tab_h - 28);
         build_debug_tab(8, tab_y + 28, W - 16, tab_h - 28);
+
+        tab_firmware_ = new FirmwareInspectorPanel(8, tab_y + 28, W - 16, tab_h - 28, "  Firmware Inspector  ");
+        tab_firmware_->on_read_live_flash = [this] { read_live_flash_for_inspector(); };
 
         tabs_->end();
 
@@ -1317,8 +1330,40 @@ private:
             return;
         }
         ofs.write(reinterpret_cast<const char*>(flash_bytes.data()), static_cast<std::streamsize>(flash_bytes.size()));
+        if (tab_firmware_) {
+            tab_firmware_->load_image(flash_bytes, std::string(fc.filename()));
+        }
         refresh_wire_log();
         set_status("Dumped " + std::to_string(flash_bytes.size() / 1024) + " KB Flash backup to " + std::string(fc.filename()));
+    }
+
+    void read_live_flash_for_inspector() {
+        if (!connected_ || !client_) {
+            fl_message("Connect to a PC6 or Simulator first, or click 'Open Flash .bin...' to inspect a saved dump.");
+            return;
+        }
+        uint32_t dump_len = summary_.boot.flash_size;
+        if (dump_len == 0 || dump_len > 0x200000u) dump_len = 0x80000u;
+
+        bool prev_paused = telem_paused_;
+        telem_paused_ = true;
+        std::vector<uint8_t> flash_bytes;
+        std::string err;
+        bool ok = client_->dump_flash(0, dump_len, flash_bytes, err, [this](int pct, const std::string& st) {
+            set_status(st + " (" + std::to_string(pct) + "%)");
+            Fl::check();
+        });
+        telem_paused_ = prev_paused;
+
+        if (!ok) {
+            fl_alert("Live Flash read failed:\n%s", err.c_str());
+            return;
+        }
+        std::string src = (summary_.mfg.part_number.empty() ? "PC6" : summary_.mfg.part_number) +
+                          (session_ && session_->is_simulator() ? " (Simulator Flash)" : " (Live USB Flash)");
+        tab_firmware_->load_image(std::move(flash_bytes), src);
+        refresh_wire_log();
+        set_status("Dissected " + std::to_string(dump_len / 1024) + " KB Flash image in Firmware Inspector (Read-Only).");
     }
 
     void flash_firmware_dialog() {

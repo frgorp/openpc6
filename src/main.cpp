@@ -36,7 +36,7 @@ R"(OpenPC6 Studio - Open-Source Dynojet Power Commander 6 / V Tuning Suite (FLTK
 Single-binary native desktop alternative to Dynojet Power Core (no browser required).
 
 Usage:
-  openpc6 [gui] [--sim] [--map file.p6m] [--tab map|telemetry|device|debug]
+  openpc6 [gui] [--sim] [--map file.p6m] [--tab map|telemetry|device|debug|firmware]
       Launch the native FLTK 1.4 tuning studio (default command).
 
   openpc6 probe
@@ -372,6 +372,7 @@ int main(int argc, char** argv) {
             else if (t == "telemetry" || t == "1") opts.initial_tab = 1;
             else if (t == "device" || t == "2") opts.initial_tab = 2;
             else if (t == "debug" || t == "3") opts.initial_tab = 3;
+            else if (t == "firmware" || t == "4") opts.initial_tab = 4;
         }
     }
 
