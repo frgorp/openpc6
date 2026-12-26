@@ -160,10 +160,21 @@ struct ExConfig {
     uint32_t min_rpm = 0;
     uint32_t max_rpm = 16000;
     uint16_t flags = 0;
-    int32_t max_fuel_change = 15;
-    int32_t min_fuel_change = -15;
-    int32_t max_ign_change = 8;
-    int32_t min_ign_change = -8;
+    int32_t max_fuel_change = 1500; // Real PC6 hardware stores x100 (1500 = +15.00%)
+    int32_t min_fuel_change = -1500;
+    int32_t max_ign_change = 800;
+    int32_t min_ign_change = -800;
+
+    static float scale_ex_val(int32_t raw) {
+        return (raw > 100 || raw < -100) ? (raw / 100.0f) : static_cast<float>(raw);
+    }
+    float max_fuel_pct() const { return scale_ex_val(max_fuel_change); }
+    float min_fuel_pct() const { return scale_ex_val(min_fuel_change); }
+    float max_ign_deg() const  { return scale_ex_val(max_ign_change); }
+    float min_ign_deg() const  {
+        float v = scale_ex_val(min_ign_change);
+        return (v > 0.0f && max_ign_change > 0) ? -v : v;
+    }
 };
 
 struct TpsConfig {

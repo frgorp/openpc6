@@ -1102,20 +1102,29 @@ private:
 
     void populate_device_panel() {
         std::ostringstream oss;
-        oss << "Board:      " << summary_.board_name << " (BoardID " << summary_.boot.board_id
-            << ", HW v" << summary_.boot.hardware_version << ")\n"
-            << "Part Num:   " << summary_.mfg.part_number
+        oss << "Board:        " << summary_.board_name << " (BoardID " << summary_.boot.board_id
+            << ", HW v" << summary_.boot.hardware_version << ")"
+            << "   |   Part Num: " << summary_.mfg.part_number
             << "   |   MapType: " << summary_.mfg.map_type
             << "   |   Serial: " << summary_.mfg.serial_number << "\n"
-            << "Firmware:   " << summary_.firmware.firmware_version
+            << "Firmware:     " << summary_.firmware.firmware_version
             << "   |   Bootloader: " << summary_.boot.bootloader_version
             << "   |   Flash: " << (summary_.boot.flash_size / 1024) << " KB"
             << "   |   FRAM: " << (summary_.boot.fram_size / 1024) << " KB\n"
-            << "EX Limits:  Fuel [" << summary_.dev_cfg.max_fuel_enleanment << "%, +"
+            << "Device Range: Fuel [" << summary_.dev_cfg.max_fuel_enleanment << "%, +"
             << summary_.dev_cfg.max_fuel_enrichment << "%]   Ignition ["
             << summary_.dev_cfg.max_ign_retard << " deg, +"
             << summary_.dev_cfg.max_ign_advance << " deg]"
-            << "   |   GUID: " << summary_.mfg.guid_hex;
+            << "   |   GUID: " << summary_.mfg.guid_hex << "\n"
+            << "EX Limits:    ";
+        if (summary_.ex_cfg.present && summary_.ex_cfg.has_limits) {
+            oss << "Fuel [" << summary_.ex_cfg.min_fuel_pct() << "%, +"
+                << summary_.ex_cfg.max_fuel_pct() << "%]   Ignition ["
+                << summary_.ex_cfg.min_ign_deg() << " deg, +"
+                << summary_.ex_cfg.max_ign_deg() << " deg]";
+        } else {
+            oss << "None (no ROFlash EX clamp fields)";
+        }
         hw_info_buf_->text(oss.str().c_str());
 
         char buf[32];
@@ -1560,12 +1569,16 @@ private:
 
     enum class OpKind { Set, Delta, Scale };
 
-    float clamp_table_val(const PvmDeviceMap& dev, const PvmTable& tbl, float v) const {
+    float clamp_table_val(const PvmDeviceMap&, const PvmTable& tbl, float v) const {
         bool is_ign = (tbl.table_class == static_cast<uint8_t>(PvmTableClass::IgnitionAdjustment) ||
                        tbl.table_class == static_cast<uint8_t>(PvmTableClass::BaseIgnitionAdjustment));
         if (enforce_limits_) {
-            if (is_ign) return std::max(dev.max_ign_retard, std::min(dev.max_ign_advance, v));
-            return std::max(dev.max_fuel_enleanment, std::min(dev.max_fuel_enrichment, v));
+            float f_hi = (connected_ && summary_.ex_cfg.has_limits) ? summary_.ex_cfg.max_fuel_pct() : 15.0f;
+            float f_lo = (connected_ && summary_.ex_cfg.has_limits) ? summary_.ex_cfg.min_fuel_pct() : -15.0f;
+            float i_hi = (connected_ && summary_.ex_cfg.has_limits) ? summary_.ex_cfg.max_ign_deg()  : 8.0f;
+            float i_lo = (connected_ && summary_.ex_cfg.has_limits) ? summary_.ex_cfg.min_ign_deg()  : -8.0f;
+            if (is_ign) return std::max(i_lo, std::min(i_hi, v));
+            return std::max(f_lo, std::min(f_hi, v));
         }
         return is_ign ? std::max(-25.0f, std::min(25.0f, v)) : std::max(-100.0f, std::min(250.0f, v));
     }

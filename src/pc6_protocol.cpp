@@ -688,10 +688,10 @@ bool Pc6Client::write_map(const DeviceSummary& summary, const PvmDeviceMap& map_
     if (enforce_pc6_limits) {
         bool use_ex = summary.ex_cfg.present && summary.ex_cfg.has_limits &&
                       (summary.ex_cfg.max_fuel_change != 0 || summary.ex_cfg.min_fuel_change != 0);
-        float fuel_hi = use_ex ? static_cast<float>(summary.ex_cfg.max_fuel_change) : 15.0f;
-        float fuel_lo = use_ex ? static_cast<float>(summary.ex_cfg.min_fuel_change) : -15.0f;
-        float ign_hi  = use_ex ? static_cast<float>(summary.ex_cfg.max_ign_change)  : 8.0f;
-        float ign_lo  = use_ex ? static_cast<float>(summary.ex_cfg.min_ign_change)  : -8.0f;
+        float fuel_hi = use_ex ? summary.ex_cfg.max_fuel_pct() : 15.0f;
+        float fuel_lo = use_ex ? summary.ex_cfg.min_fuel_pct() : -15.0f;
+        float ign_hi  = use_ex ? summary.ex_cfg.max_ign_deg()  : 8.0f;
+        float ign_lo  = use_ex ? summary.ex_cfg.min_ign_deg()  : -8.0f;
         if (fuel_lo > fuel_hi) std::swap(fuel_lo, fuel_hi);
         if (ign_lo > ign_hi) std::swap(ign_lo, ign_hi);
         for (auto& t : map.tables) {

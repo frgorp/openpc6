@@ -525,10 +525,19 @@ void FirmwareInspectorPanel::dissect_image() {
             if (esz >= 16) add_field("EX Config", "MinRPM", "uint32 LE", std::to_string(rd32(e + 12)), ex_addr + 12, 4, kTintRO);
             if (esz >= 20) add_field("EX Config", "MaxRPM", "uint32 LE", std::to_string(rd32(e + 16)), ex_addr + 16, 4, kTintRO);
             if (esz >= 22) { std::snprintf(fbuf, sizeof(fbuf), "0x%04X", rd16(e + 20)); add_field("EX Config", "Flags", "uint16 LE", fbuf, ex_addr + 20, 2, kTintRO); }
-            if (esz >= 26) add_field("EX Config", "MaxFuelChange", "int32 LE", std::to_string(rdi32(e + 22)) + "%", ex_addr + 22, 4, kTintRO);
-            if (esz >= 30) add_field("EX Config", "MinFuelChange", "int32 LE", std::to_string(rdi32(e + 26)) + "%", ex_addr + 26, 4, kTintRO);
-            if (esz >= 34) add_field("EX Config", "MaxIgnChange",  "int32 LE", std::to_string(rdi32(e + 30)) + " deg", ex_addr + 30, 4, kTintRO);
-            if (esz >= 38) add_field("EX Config", "MinIgnChange",  "int32 LE", std::to_string(rdi32(e + 34)) + " deg", ex_addr + 34, 4, kTintRO);
+            auto fmt_ex = [](int32_t raw, const char* unit) {
+                char b[64];
+                if (raw > 100 || raw < -100) {
+                    std::snprintf(b, sizeof(b), "%+.2f%s (raw %d)", raw / 100.0f, unit, raw);
+                } else {
+                    std::snprintf(b, sizeof(b), "%+d%s", raw, unit);
+                }
+                return std::string(b);
+            };
+            if (esz >= 26) add_field("EX Config", "MaxFuelChange", "int32 / 100", fmt_ex(rdi32(e + 22), "%"),    ex_addr + 22, 4, kTintRO);
+            if (esz >= 30) add_field("EX Config", "MinFuelChange", "int32 / 100", fmt_ex(rdi32(e + 26), "%"),    ex_addr + 26, 4, kTintRO);
+            if (esz >= 34) add_field("EX Config", "MaxIgnChange",  "int32 / 100", fmt_ex(rdi32(e + 30), " deg"), ex_addr + 30, 4, kTintRO);
+            if (esz >= 38) add_field("EX Config", "MinIgnChange",  "int32 / 100", fmt_ex(rdi32(e + 34), " deg"), ex_addr + 34, 4, kTintRO);
         }
     }
 

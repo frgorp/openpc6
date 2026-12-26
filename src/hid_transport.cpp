@@ -433,19 +433,19 @@ public:
         flash_[0x7047] = 0; flash_[0x7048] = 1; flash_[0x7049] = 2; flash_[0x704A] = 3;
         flash_[0x704B] = 1; flash_[0x704C] = 1; flash_[0x704D] = 1; flash_[0x704E] = 1;
 
-        // EX config @ 0x7080 (38B): PC6 +-15% fuel, +-8 deg ign
+        // EX config @ 0x7080 (38B): PC6 +-15.00% fuel, +-8.00 deg ign (x100 matching real PC6 hardware!)
         wr_le32(&flash_[0x7080], 38);
         wr_le32(&flash_[0x7084], 0);      // min TPS = 0.0%
         wr_le32(&flash_[0x7088], 1000);   // max TPS = 100.0%
         wr_le32(&flash_[0x708C], 0);      // min RPM
         wr_le32(&flash_[0x7090], 14500);  // max RPM
         wr_le16(&flash_[0x7094], 0);      // flags
-        wr_le32(&flash_[0x7096], 15);     // maxFuelChange = +15%
-        wr_le32(&flash_[0x709A], static_cast<uint32_t>(-15));
-        wr_le32(&flash_[0x709E], 8);      // maxIgnChange = +8 deg
-        wr_le32(&flash_[0x70A2], static_cast<uint32_t>(-8));
+        wr_le32(&flash_[0x7096], 1500);   // maxFuelChange = +15.00%
+        wr_le32(&flash_[0x709A], static_cast<uint32_t>(-1500));
+        wr_le32(&flash_[0x709E], 800);    // maxIgnChange = +8.00 deg
+        wr_le32(&flash_[0x70A2], static_cast<uint32_t>(-800));
 
-        // 4. RWFlashAddressTable @ 0x8000 -> Device @ 0x8040
+        // 4. RWFlashAddressTable @ 0x8000 -> Device @ 0x8040 (full DS8 hardware range -100%..+250%, +-20 deg)
         std::memset(&flash_[0x8000], 0, 20);
         wr_le32(&flash_[0x8000], 20);
         wr_le32(&flash_[0x8004], 0x8040);
@@ -454,10 +454,10 @@ public:
         flash_[0x8045] = 1; // default map position
         flash_[0x8046] = 60; // DS threshold
         flash_[0x8047] = 2;  // DS slope
-        wr_le32(&flash_[0x8048], 1500); // +15.00%
-        wr_le32(&flash_[0x804C], 1500); // -15.00%
-        wr_le32(&flash_[0x8050], 800);  // +8.00 deg
-        wr_le32(&flash_[0x8054], 800);  // -8.00 deg
+        wr_le32(&flash_[0x8048], 25000); // +250.00%
+        wr_le32(&flash_[0x804C], 10000); // -100.00%
+        wr_le32(&flash_[0x8050], 2000);  // +20.00 deg
+        wr_le32(&flash_[0x8054], 2000);  // -20.00 deg
 
         // 5. FRAM Address Table @ 0x80006800 (offset 0x6800)
         wr_le32(&fram_[0x6800], 68);

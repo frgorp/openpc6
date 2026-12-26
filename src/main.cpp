@@ -317,11 +317,19 @@ int main(int argc, char** argv) {
                       << "GUID:        " << sum.mfg.guid_hex << "\n"
                       << "Bootloader:  " << sum.boot.bootloader_version
                       << " | Firmware: " << sum.firmware.firmware_version << "\n"
-                      << "Flash/FRAM:  " << (sum.boot.flash_size / 1024) << " KB / "
+                      << "Flash/FRAM:   " << (sum.boot.flash_size / 1024) << " KB / "
                       << (sum.boot.fram_size / 1024) << " KB\n"
-                      << "EX Limits:   Fuel [" << sum.dev_cfg.max_fuel_enleanment << "%, +"
+                      << "Device Range: Fuel [" << sum.dev_cfg.max_fuel_enleanment << "%, +"
                       << sum.dev_cfg.max_fuel_enrichment << "%] | Ign ["
-                      << sum.dev_cfg.max_ign_retard << ", +" << sum.dev_cfg.max_ign_advance << " deg]\n";
+                      << sum.dev_cfg.max_ign_retard << ", +" << sum.dev_cfg.max_ign_advance << " deg]\n"
+                      << "EX Limits:    ";
+            if (sum.ex_cfg.present && sum.ex_cfg.has_limits) {
+                std::cout << "Fuel [" << sum.ex_cfg.min_fuel_pct() << "%, +"
+                          << sum.ex_cfg.max_fuel_pct() << "%] | Ign ["
+                          << sum.ex_cfg.min_ign_deg() << ", +" << sum.ex_cfg.max_ign_deg() << " deg]\n";
+            } else {
+                std::cout << "None\n";
+            }
             return 0;
         }
 

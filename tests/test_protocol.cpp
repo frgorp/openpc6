@@ -144,8 +144,10 @@ static void test_simulator_end_to_end() {
     assert(sum.mfg.part_number == "PC6-22014");
     assert(sum.mfg.map_type == 22014);
     assert(sum.ex_cfg.present);
-    assert(sum.ex_cfg.max_fuel_change == 15 && sum.ex_cfg.min_fuel_change == -15);
-    assert(sum.ex_cfg.max_ign_change == 8 && sum.ex_cfg.min_ign_change == -8);
+    assert(sum.ex_cfg.max_fuel_change == 1500 && sum.ex_cfg.min_fuel_change == -1500);
+    assert(std::fabs(sum.ex_cfg.max_fuel_pct() - 15.0f) < 0.01f && std::fabs(sum.ex_cfg.min_fuel_pct() - (-15.0f)) < 0.01f);
+    assert(std::fabs(sum.ex_cfg.max_ign_deg() - 8.0f) < 0.01f && std::fabs(sum.ex_cfg.min_ign_deg() - (-8.0f)) < 0.01f);
+    assert(std::fabs(sum.dev_cfg.max_fuel_enrichment - 250.0f) < 0.01f && std::fabs(sum.dev_cfg.max_fuel_enleanment - (-100.0f)) < 0.01f);
 
     // Read live map from FRAM
     PvmFile map;
